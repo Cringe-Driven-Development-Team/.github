@@ -46,10 +46,16 @@ function backendPublicationMessage(op: VerifiedOperation, config: Config): Outgo
     ...SERVICES.map(service => `${SERVICE_NAMES[service]}: ${versionLink(op.backendPublication?.[service])}`),
     '',
     'Комплект образов готов к выкладке.',
+    '',
+    'Тег для CD (поле release_tag):',
+    `<code>${escapeHtml(target.tag)}</code>`,
   ];
   return {
     topic: config.topic, html: fitHtml(lines.join('\n')),
-    keyboard: [[{ text: 'GitHub Release', url: target.url }, { text: 'CI', url: op.run.url }]],
+    keyboard: [
+      [{ text: 'GitHub Release', url: target.url }, { text: 'CI', url: op.run.url }],
+      [{ text: 'Выкатить', url: `${root}/actions/workflows/cd.yml` }],
+    ],
     release: {
       repository: BACKEND_REPO, kind: 'ready', sha: op.sha, releaseId: target.id,
       key: `ready:${BACKEND_REPO}:${op.sha}`, operationKey: `publication:${BACKEND_REPO}:${op.sha}`,

@@ -39,9 +39,10 @@ function fixture() {
       const asset = (id: number, name: string, value: string) => ({
         id, name, size: Buffer.byteLength(value), digest: 'sha256:' + digest(value), state: 'uploaded',
       });
-      if (path === `/releases/tags/${tag}` || path === `/releases/${rowId}`) return Response.json({
+      if (path === `/releases/tags/${tag}` || path === `/releases/${rowId}` ||
+        (path === '/releases/latest' && index === publications.length - 1)) return Response.json({
         id: rowId, tag_name: tag, draft: false, prerelease: false, immutable: true, author: { login: 'github-actions[bot]' },
-        html_url: `https://github.com/${repo}/releases/tag/${tag}`, published_at: '2026-11-27T12:57:00Z',
+        html_url: `https://github.com/${repo}/releases/tag/${tag}`, published_at: index === 0 ? '2026-11-27T12:57:00Z' : '2026-11-28T12:57:00Z',
         assets: [...archiveRows, asset(rowId + 1, 'release.json', manifest), asset(rowId + 2, 'SHA256SUMS', sums)],
       });
       if (path === `/git/ref/tags/${tag}`) return Response.json({ object: { type: 'commit', sha: release.source_sha } });
@@ -108,13 +109,26 @@ test('partial deployment labels a failed service and reports unknown observed ve
 });
 
 test('publishing an immutable release produces a separate prepared card', async () => {
-  const { api } = fixture();
+  const { api, publications, data } = fixture();
+  const newer = structuredClone(data.manifest);
+  newer.source_sha = 'd'.repeat(40);
+  newer.ci_url = `https://github.com/${repo}/actions/runs/40`;
+  for (const service of Object.values(newer.services)) service.source_sha = newer.source_sha;
+  newer.services.environments.agent_version = newer.source_sha;
+  publications.push(newer);
   const [card] = await projectRelease(delivery('release', {
     repository: { full_name: repo }, action: 'published', release: { id: 3 },
   }), api, config);
   expect(card?.html).toContain('Релиз бэка подготовлен');
   expect(card?.html).toContain('Environments');
   expect(card?.html).not.toContain('Выкатка бэка: успешно');
+  expect(card?.html).toContain('Тег для CD (поле release_tag):\n<code>' + releaseTag + '</code>');
+  expect(card?.html).not.toContain('release-' + newer.source_sha);
+  expect(card?.keyboard?.flat()).toEqual([
+    { text: 'GitHub Release', url: `https://github.com/${repo}/releases/tag/${releaseTag}` },
+    { text: 'CI', url: contract.manifest.ci_url },
+    { text: 'Выкатить', url: 'https://github.com/Cringe-Driven-Development-Team/backend/actions/workflows/cd.yml' },
+  ]);
   expect(await checkReleaseNotice(card!.release!, api, config)).toBe('send');
 });
 
