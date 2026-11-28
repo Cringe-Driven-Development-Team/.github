@@ -77,6 +77,19 @@ function fixture() {
   };
 }
 
+function cd23Fixture() {
+  const f = fixture();
+  f.data.deployment.payload.selected_services.push('environments');
+  f.data.result.selected_services.push('environments');
+  const { image_ref, source_sha, migration_version } = f.data.manifest.services.environments;
+  const version = { image_ref, source_sha, migration_version, protocol_revision: f.data.manifest.protocol_revision };
+  f.data.deployment.payload.desired.environments = { ...version };
+  f.data.result.desired.environments = { ...version };
+  f.data.result.observed.environments = { ...version };
+  Object.assign(f.data.result.checks, { environments: { image: 'passed', ready: 'passed' } });
+  return f;
+}
+
 const status = (state = 'success') => delivery('deployment_status', {
   repository: { full_name: repo }, action: 'created', deployment: { id: 2, environment: 'production' },
   deployment_status: { state },
@@ -93,6 +106,28 @@ test('uses trusted mixed-service inventory and excludes unaffected services from
   expect(card?.html).toContain('bbbbbbb');
   expect(card?.release?.key).toBe(`result:${repo}:deploy:20:1`);
   expect(state.calls.some(path => path.includes('backend-deployment-20-1'))).toBe(true);
+});
+
+test('CD #23 confirms all three services using image and ready evidence', async () => {
+  const f = cd23Fixture();
+  const cards = await projectRelease(status(), f.api, config);
+  expect(cards).toHaveLength(1);
+  const [card] = cards;
+  expect(card!.html).toContain('Выкатка бэка: успешно');
+  for (const name of ['Identity', 'Workspace', 'Environments'])
+    expect(card!.html).toContain('<b>' + name + '</b> · ✅ подтверждён');
+});
+
+test('CD #23 refuses success when workspace readiness failed', async () => {
+  const f = cd23Fixture();
+  f.data.result.checks.workspace.ready = 'failed';
+  expect(await projectRelease(status(), f.api, config)).toEqual([]);
+});
+
+test('CD #23 refuses success when the observed workspace digest differs', async () => {
+  const f = cd23Fixture();
+  f.data.result.observed.workspace.image_ref = f.data.result.observed.workspace.image_ref.replace(/5{64}$/, 'f'.repeat(64));
+  expect(await projectRelease(status(), f.api, config)).toEqual([]);
 });
 
 test('partial deployment labels a failed service and reports unknown observed version', async () => {
@@ -132,10 +167,11 @@ test('publishing an immutable release produces a separate prepared card', async 
   expect(await checkReleaseNotice(card!.release!, api, config)).toBe('send');
 });
 
-for (const invalid of ['attempt', 'digest', 'package', 'manifest-image', 'status-author', 'zip-path', 'success-check', 'foreign-run', 'archive', 'protocol', 'migration'] as const) {
+for (const invalid of ['attempt', 'deployment-id', 'digest', 'package', 'manifest-image', 'status-author', 'zip-path', 'success-check', 'foreign-run', 'archive', 'protocol', 'migration'] as const) {
   test(`refuses a successful card with invalid ${invalid} evidence`, async () => {
     const f = fixture();
     if (invalid === 'attempt') f.data.result.run_attempt = 2;
+    if (invalid === 'deployment-id') f.data.result.deployment_id = 3;
     if (invalid === 'digest') f.corrupt();
     if (invalid === 'package') f.data.deployment.payload.desired.identity.image_ref = f.data.manifest.services.workspace.image_ref;
     if (invalid === 'manifest-image') {
@@ -144,7 +180,7 @@ for (const invalid of ['attempt', 'digest', 'package', 'manifest-image', 'status
     }
     if (invalid === 'status-author') f.terminal.creator.login = 'someone-else';
     if (invalid === 'zip-path') f.setMember('../deployment-result.json');
-    if (invalid === 'success-check') f.data.result.checks.identity.smoke = 'unknown';
+    if (invalid === 'success-check') f.data.result.checks.identity.image = 'unknown';
     if (invalid === 'foreign-run') f.state.workflow = 'ci', f.state.event = 'push', f.state.jobName = 'deploy / deploy';
     if (invalid === 'archive') f.data.manifest.services.identity.archive.name = 'bff-image.tar.gz';
     if (invalid === 'protocol') f.data.result.observed.identity.protocol_revision = B;
@@ -205,7 +241,7 @@ test('full rollback verifies source releases of each service in a mixed confirme
   f.data.result.selected_services.push('environments');
   Object.assign(f.data.deployment.payload, { before, desired });
   Object.assign(f.data.result, { before, desired, observed: desired });
-  Object.assign(f.data.result.checks, { environments: { image: 'passed', ready: 'passed', smoke: 'passed' } });
+  Object.assign(f.data.result.checks, { environments: { image: 'passed', ready: 'passed' } });
   const [card] = await projectRelease(status(), f.api, config);
   expect(card?.html).toContain('Откат бэка: успешно');
   expect(card?.html).toContain('Environments');

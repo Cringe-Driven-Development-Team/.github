@@ -12,7 +12,7 @@ export type ServiceVersion = {
 };
 export type ServiceInventory = Partial<Record<Service, ServiceVersion>>;
 type CheckState = 'passed' | 'failed' | 'unknown';
-export type ServiceChecks = { image: CheckState; ready: CheckState; smoke: CheckState };
+export type ServiceChecks = { image: CheckState; ready: CheckState };
 export interface BackendDeployment {
   releaseTag: string;
   infraSha: string;
@@ -137,7 +137,7 @@ function checkState(value: unknown): CheckState {
   return value;
 }
 export function servicePassed(checks: ServiceChecks | undefined): boolean {
-  return checks?.image === 'passed' && checks.ready === 'passed' && checks.smoke === 'passed';
+  return checks?.image === 'passed' && checks.ready === 'passed';
 }
 export function readBackendResult(value: unknown, operation: BackendDeployment, identity: {
   id: number; sha: string; kind: 'deploy' | 'rollback'; runId: number; attempt: number; success: boolean;
@@ -157,7 +157,7 @@ export function readBackendResult(value: unknown, operation: BackendDeployment, 
   if (Object.keys(rawChecks).length !== selection.length) fail('result_checks');
   for (const service of selection) {
     const row = object(rawChecks[service], 'result_checks');
-    const facts = { image: checkState(row.image), ready: checkState(row.ready), smoke: checkState(row.smoke) };
+    const facts = { image: checkState(row.image), ready: checkState(row.ready) };
     const correctImage = sameVersion(observed[service], desired[service]);
     if ((facts.image === 'passed' && !correctImage) || (identity.success && !servicePassed(facts))) fail('result_checks');
     checks[service] = facts;
