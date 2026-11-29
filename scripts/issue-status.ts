@@ -172,7 +172,7 @@ function sha(value: unknown): string {
 }
 async function contains(base: string, head: string, token: string, context: Context): Promise<boolean> {
   const value = await api(`/compare/${sha(base)}...${sha(head)}?per_page=1`, token, context);
-  requireData(['ahead', 'behind', 'identical', 'diverged'].includes(value.status)
+  requireData(['ahead', 'behind', 'identical', 'diverged'].includes(value?.status)
     && value.base_commit?.sha === base && value.merge_base_commit?.sha, 'Incomplete comparison');
   return ['ahead', 'identical'].includes(value.status) && value.merge_base_commit.sha === base;
 }
@@ -398,8 +398,13 @@ export async function handleIssueStatusEvent(event: any, env: NodeJS.ProcessEnv)
       requireData(!event.issue?.pull_request, 'Expected issue, not PR');
       result = await reconcileClosedIssue({ repository, issueId, closedAt: event.issue?.closed_at, number }, token);
     }
-    console.log(`Issue status: ${typeof result === 'string' ? result : JSON.stringify(result)}`);
-    return typeof result !== 'string' && result.errors.length ? reportFailures(result.errors, env.GITHUB_STEP_SUMMARY) : 0;
+    if (typeof result === 'string') {
+      console.log(`Issue status: ${result}`);
+      return 0;
+    }
+    const { changed, skipped, errors } = result;
+    console.log(`Issue status: ${JSON.stringify({ changed, skipped, failed: errors.length })}`);
+    return errors.length ? reportFailures(errors, env.GITHUB_STEP_SUMMARY) : 0;
   } catch (error) {
     return reportFailures([`${subject}: ${failureReason(error)}. Reconciliation stopped.`], env.GITHUB_STEP_SUMMARY);
   }

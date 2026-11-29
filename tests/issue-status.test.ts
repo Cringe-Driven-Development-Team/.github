@@ -485,8 +485,12 @@ async function actionsEvent(eventName: 'issues' | 'pull_request', event: object,
   const repository = `${org}/frontend`;
   const summaryPath = summaryAvailable ? `${dir}/summary.md` : dir;
   const clock = retryClock();
+  const streams = { log: [] as string[], error: [] as string[] };
   for (const method of ['log', 'error'] as const) {
-    spyOn(console, method).mockImplementation((message) => { clock.messages.push(String(message)); });
+    spyOn(console, method).mockImplementation((message) => {
+      streams[method].push(String(message));
+      clock.messages.push(String(message));
+    });
   }
   try {
     const code = await handleIssueStatusEvent({ action: 'closed', repository: { full_name: repository }, ...event }, {
@@ -496,7 +500,7 @@ async function actionsEvent(eventName: 'issues' | 'pull_request', event: object,
     const summary = summaryAvailable && await summaryFile.exists() ? readFileSync(summaryPath, 'utf8') : '';
     const log = clock.messages.join('\n');
     expect(summary + log).not.toContain('test-token');
-    return { code, summary, log, delays: clock.delays };
+    return { code, summary, log, stdout: streams.log.join('\n'), stderr: streams.error.join('\n'), delays: clock.delays };
   } finally { rmSync(dir, { recursive: true }); }
 }
 
@@ -519,6 +523,20 @@ test('an early REST compare refusal reports the operation and the PR', async () 
   expect(compare.summary).toContain(requestId);
   expect(compare.summary).toContain('stage=response');
   expect(compare.summary).toContain('Reconciliation stopped');
+  expect(f.sends.compare).toHaveLength(1);
+  expect(f.writes).toHaveLength(0);
+});
+
+test('a null REST comparison reports the validation failure without retrying or writing', async () => {
+  const f = mergeFixture();
+  f.pr.number = 323;
+  f.replies.compare = [() => Response.json(null)];
+  const result = await actionsEvent('pull_request', mergeEvent);
+  const reason = 'PR #323: stage=validation category=invalid-response (Incomplete comparison). Reconciliation stopped.';
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(reason);
+  expect(result.summary).toContain(reason);
+  expect(result.delays).toEqual([]);
   expect(f.sends.compare).toHaveLength(1);
   expect(f.writes).toHaveLength(0);
 });
@@ -567,7 +585,10 @@ test('a failed linked issue is reported in Summary while another card still adva
   expect(result.summary).toContain('PR #323, issue #118');
   expect(result.summary).toContain('IssueStatusIssue pr=323 issue=118');
   expect(result.summary).toContain('Card status was not confirmed');
-  expect(result.log).toContain('issue #119: PR #323; -> Ready for build; changed');
+  expect(result.stdout).toContain('issue #119: PR #323; -> Ready for build; changed');
+  expect(result.stdout).toContain('Issue status: {"changed":1,"skipped":0,"failed":1}');
+  expect(result.stdout).not.toContain('PR #323, issue #118');
+  expect(result.stderr).toContain('PR #323, issue #118');
   expect(f.writes).toEqual([{ item: 'card-119', status: 'Ready for build' }]);
 });
 
