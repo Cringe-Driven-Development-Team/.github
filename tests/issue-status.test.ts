@@ -35,7 +35,7 @@ function fixture(repo = 'frontend') {
   const page = (nodes: any[], cursor: string | null) => state.paged && !cursor
     ? { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'page2' } }
     : { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
-  const replies: Record<string, ((signal: AbortSignal) => Response)[]> = {};
+  const replies: Record<string, ((signal: AbortSignal, init: RequestInit) => Response)[]> = {};
   const sends: Record<string, AbortSignal[]> = {};
   globalThis.fetch = (async (url: any, init: any) => {
     const operation = String(url).includes('/compare/') ? 'compare'
@@ -43,7 +43,7 @@ function fixture(repo = 'frontend') {
       : JSON.parse(init.body).query.match(/^(?:query|mutation) (\w+)/)?.[1];
     (sends[operation] ??= []).push(init.signal);
     const reply = replies[operation]?.shift();
-    if (reply) return reply(init.signal);
+    if (reply) return reply(init.signal, init);
     if (String(url).includes('/deployments') || String(url).includes('/compare/')) {
       expect(init.headers.Authorization).toBe('Bearer test-token');
       if (String(url).includes('/statuses')) {
@@ -250,6 +250,20 @@ test.each([
   expect(messages.join(' ')).not.toContain('test-token');
 });
 
+test('a network error reading an HTTP 403 body retries the query', async () => {
+  const { delays, messages } = retryClock();
+  const f = fixture();
+  f.issue.closed = false;
+  f.replies.IssueStatusIssue = [() => new Response(new ReadableStream({
+    pull(stream) { stream.error(new Error('test-token')); },
+  }), { status: 403, headers: { 'x-github-request-id': 'AAAA:BBBB' } })];
+  expect(await reconcileClosedIssue(f.input, 'test-token')).toBe('skipped');
+  expect(f.sends.IssueStatusIssue).toHaveLength(2);
+  expect(delays).toEqual([1000]);
+  expect(messages.join(' ')).toMatch(/stage=body category=network status=403 requestId=AAAA:BBBB/);
+  expect(messages.join(' ')).not.toContain('test-token');
+});
+
 test('without server timing, wait 60 seconds and reject the next 120-second pause', async () => {
   const { delays } = retryClock();
   const f = fixture();
@@ -316,6 +330,24 @@ test.each([
   await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(reason);
   expect(delays).toEqual([]);
   expect(f.sends.IssueStatusUpdate).toHaveLength(1);
+  expect(messages.join(' ')).not.toContain('test-token');
+});
+
+test.each([307, 308])('mutation does not follow HTTP %i to resend a write', async status => {
+  const { delays, messages } = retryClock();
+  const f = fixture('backend');
+  f.replies.IssueStatusUpdate = [(_, init) => {
+    // Model Fetch's automatic replay of a POST with a preserved method and body.
+    if (init.redirect !== 'manual') {
+      f.writes.push({ item: 'card-119', status: 'Done' });
+      return Response.json({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: 'card-119' } } } });
+    }
+    return new Response(null, { status, headers: { location: 'https://api.github.com/graphql?secret=test-token' } });
+  }];
+  await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(`status=${status}`);
+  expect(f.sends.IssueStatusUpdate).toHaveLength(1);
+  expect(f.writes).toEqual([]);
+  expect(delays).toEqual([]);
   expect(messages.join(' ')).not.toContain('test-token');
 });
 

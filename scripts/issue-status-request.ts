@@ -148,13 +148,15 @@ async function transfer<T>(send: () => Promise<T>, signal: AbortSignal, response
 
 /** Отправляет запрос и читает JSON с одним таймаутом на сеть и тело. */
 export async function requestGitHubJson(url: string, init: RequestInit, signal: AbortSignal) {
-  const response = await transfer(() => fetch(url, { ...init, signal }), signal);
+  const response = await transfer(() => fetch(url, { ...init, redirect: 'manual', signal }), signal);
   if (!response.ok) {
     if (response.status === 429) throw rateLimit(response, 'response');
     if (response.status === 403) {
       const { exhausted, retryAfterMs, retryAt } = limitTiming(response);
       if (exhausted || retryAfterMs !== undefined || retryAt !== undefined) throw rateLimit(response, 'response');
-      const body: unknown = await response.json().catch(() => undefined);
+      const text = await transfer(() => response.text(), signal, response);
+      let body: unknown;
+      try { body = JSON.parse(text); } catch { /* A non-JSON body does not confirm a rate limit. */ }
       if (object(body) && typeof body.message === 'string' && /^You have exceeded a secondary rate limit\b/i.test(body.message)) {
         throw rateLimit(response, 'response');
       }
