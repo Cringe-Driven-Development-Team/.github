@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { reconcileClosedIssue, reconcileMergedPullRequest } from '../scripts/issue-status.ts';
+import { handleIssueStatusEvent, reconcileClosedIssue, reconcileMergedPullRequest } from '../scripts/issue-status.ts';
 const merge = reconcileMergedPullRequest;
 
 const org = 'Cringe-Driven-Development-Team';
@@ -395,6 +395,31 @@ test('CLI ignores unrelated events and rejects foreign or mismatched repositorie
 });
 
 
+test('CLI records the first failed PR read in the Actions Summary', async () => {
+  const { mkdtempSync, writeFileSync, rmSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(`${tmpdir()}/issue-status-summary-`);
+  try {
+    const repository = `${org}/frontend`;
+    const event = { action: 'closed', repository: { full_name: repository }, pull_request: { merged: true, number: 323 } };
+    writeFileSync(`${dir}/event.json`, JSON.stringify(event));
+    writeFileSync(`${dir}/deny.ts`, 'globalThis.fetch = async () => new Response("test-token", { status: 403 });');
+    const summaryPath = `${dir}/summary.md`;
+    writeFileSync(summaryPath, 'Existing summary\n');
+    const child = Bun.spawnSync([process.execPath, '--preload', `${dir}/deny.ts`, 'scripts/issue-status.ts'], {
+      cwd: `${import.meta.dir}/..`,
+      env: { PATH: process.env.PATH, GITHUB_EVENT_PATH: `${dir}/event.json`, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REPOSITORY: repository, ADD_TO_PROJECT_PAT: 'test-token', GITHUB_STEP_SUMMARY: summaryPath },
+    });
+    const summary = readFileSync(summaryPath, 'utf8');
+    expect(child.exitCode).toBe(1);
+    expect(summary).toContain('Existing summary');
+    expect(summary).toContain('#323');
+    expect(summary).toContain('IssueStatusPullRequest');
+    expect(summary).toContain('403');
+    expect(summary + child.stdout.toString() + child.stderr.toString()).not.toContain('test-token');
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
 test('GitHub may record ClosedEvent one second after issue.closedAt', async () => {
   const f = fixture();
   f.events[0].createdAt = '2026-11-04T18:29:48Z';
@@ -424,13 +449,12 @@ function mergeFixture() {
   const replies: Record<string, ((signal: AbortSignal) => Response)[]> = {};
   const sends: Record<string, AbortSignal[]> = {};
   globalThis.fetch = (async (url: any, init: any) => {
+    if (init?.method === 'PATCH') { state.closeRequests.push(String(url)); throw Error('Must not close'); }
     const operation = String(url).includes('/compare/') ? 'compare'
-      : String(url).includes('/deployments') ? 'deployments'
       : JSON.parse(init.body).query.match(/^(?:query|mutation) (\w+)/)?.[1];
     (sends[operation] ??= []).push(init.signal);
     const reply = replies[operation]?.shift();
     if (reply) return reply(init.signal);
-    if (init?.method === 'PATCH') { state.closeRequests.push(String(url)); throw Error('Must not close'); }
     if (String(url).includes('/compare/')) {
       const [base, head] = String(url).split('/compare/')[1].split('?')[0].split('...');
       const ahead = base === head || base === 'a'.repeat(40) || head === 'c'.repeat(40);
@@ -441,7 +465,7 @@ function mergeFixture() {
     if (query.includes('IssueStatusPullRequest')) {
       state.beforePR(++state.prReads);
       state.pages.push(`pr:${v.cursor}`);
-      expect(v.number).toBe(22);
+      expect(v.number).toBe(pr.number);
       return Response.json({ data: { repository: { nameWithOwner: pr.repository.nameWithOwner, defaultBranchRef: pr.repository.defaultBranchRef, pullRequest: { ...pr, closingIssuesReferences: page(state.refs, v.cursor) } } } });
     }
     if (query.includes('IssueStatusLinks')) {
@@ -453,6 +477,99 @@ function mergeFixture() {
   }) as typeof fetch;
   return Object.assign(state, { replies, sends });
 }
+
+async function actionsEvent(eventName: 'issues' | 'pull_request', event: object, summaryAvailable = true) {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(`${tmpdir()}/issue-status-event-`);
+  const repository = `${org}/frontend`;
+  const summaryPath = summaryAvailable ? `${dir}/summary.md` : dir;
+  const clock = retryClock();
+  for (const method of ['log', 'error'] as const) {
+    spyOn(console, method).mockImplementation((message) => { clock.messages.push(String(message)); });
+  }
+  try {
+    const code = await handleIssueStatusEvent({ action: 'closed', repository: { full_name: repository }, ...event }, {
+      GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: eventName, ADD_TO_PROJECT_PAT: 'test-token', GITHUB_STEP_SUMMARY: summaryPath,
+    });
+    const summaryFile = Bun.file(summaryPath);
+    const summary = summaryAvailable && await summaryFile.exists() ? readFileSync(summaryPath, 'utf8') : '';
+    const log = clock.messages.join('\n');
+    expect(summary + log).not.toContain('test-token');
+    return { code, summary, log, delays: clock.delays };
+  } finally { rmSync(dir, { recursive: true }); }
+}
+
+const mergeEvent = { pull_request: { number: 323, merged: true } };
+const closeEvent = { issue: { number: 119, node_id: 'I_119', closed_at: when } };
+const requestId = 'ABCD:1234:FEED';
+
+function forbiddenRead() {
+  return new Response('test-token', { status: 403, headers: { 'x-github-request-id': requestId } });
+}
+
+test('an early REST compare refusal reports the operation and the PR', async () => {
+  const f = mergeFixture();
+  f.pr.number = 323;
+  f.replies.compare = [forbiddenRead];
+  const compare = await actionsEvent('pull_request', mergeEvent);
+  expect(compare.code).toBe(1);
+  expect(compare.summary).toContain('PR #323');
+  expect(compare.summary).toContain('GET compare');
+  expect(compare.summary).toContain(requestId);
+  expect(compare.summary).toContain('stage=response');
+  expect(compare.summary).toContain('Reconciliation stopped');
+  expect(f.sends.compare).toHaveLength(1);
+  expect(f.writes).toHaveLength(0);
+});
+
+test.each([false, true])('merge read recovers from rate limit with changed card before write: %s', async stale => {
+  const f = mergeFixture();
+  f.pr.number = 323;
+  f.replies.IssueStatusPullRequest = [() => new Response('test-token', { status: 429, headers: { 'retry-after': '1' } })];
+  if (stale) f.beforePR = n => {
+    if (n === 2) f.card.fieldValueByName = { name: 'In progress', updatedAt: '2026-11-05T00:00:00Z' };
+  };
+  const result = await actionsEvent('pull_request', mergeEvent);
+  expect(result.code).toBe(0);
+  expect(result.summary).toBe('');
+  expect(result.delays).toEqual([1000]);
+  expect(result.log).toContain('operation=IssueStatusPullRequest pr=323 attempt=2 decision=recovered');
+  expect(f.sends.IssueStatusPullRequest).toHaveLength(3);
+  expect(f.writes).toHaveLength(stale ? 0 : 1);
+  if (stale) expect(f.card.fieldValueByName.name).toBe('In progress');
+});
+
+test('close refusal records the affected issue independently of the availability of Summary', async () => {
+  const f = fixture();
+  f.replies.IssueStatusIssue = [forbiddenRead, forbiddenRead];
+  const closed = await actionsEvent('issues', closeEvent);
+  expect(closed.code).toBe(1);
+  expect(closed.summary).toContain('Issue #119');
+  expect(closed.summary).toContain('IssueStatusIssue issue=119');
+  expect(closed.summary).toContain('403');
+  const unavailable = await actionsEvent('issues', closeEvent, false);
+  expect(unavailable.code).toBe(1);
+  expect(unavailable.log).toContain('Issue #119');
+  expect(unavailable.log).toContain('IssueStatusIssue issue=119');
+  expect(unavailable.log).toContain(requestId);
+  expect(f.sends.IssueStatusIssue).toHaveLength(2);
+  expect(f.writes).toHaveLength(0);
+});
+
+test('a failed linked issue is reported in Summary while another card still advances', async () => {
+  const f = mergeFixture();
+  f.pr.number = 323;
+  f.refs.unshift({ id: 'I_118', number: 118, repository: { nameWithOwner: `${org}/frontend` } });
+  f.replies.IssueStatusIssue = [forbiddenRead];
+  const result = await actionsEvent('pull_request', mergeEvent);
+  expect(result.code).toBe(1);
+  expect(result.summary).toContain('PR #323, issue #118');
+  expect(result.summary).toContain('IssueStatusIssue pr=323 issue=118');
+  expect(result.summary).toContain('Card status was not confirmed');
+  expect(result.log).toContain('issue #119: PR #323; -> Ready for build; changed');
+  expect(f.writes).toEqual([{ item: 'card-119', status: 'Ready for build' }]);
+});
 
 test('merged default frontend PR advances open issue with no close request; retry is safe', async () => {
   const f = mergeFixture();

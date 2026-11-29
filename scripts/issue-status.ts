@@ -1,12 +1,26 @@
-import { graphData, requestGitHubJson, runGitHubRequest } from './issue-status-request.ts';
+import { appendFile } from 'node:fs/promises';
+import { GitHubRequestError, graphData, requestGitHubJson, runGitHubRequest, safeIssueId, type GitHubOperation } from './issue-status-request.ts';
 
 const owner = 'Cringe-Driven-Development-Team';
 const frontend = `${owner}/frontend`;
-type Input = { repository: string; issueId: string; closedAt: string };
+type Input = { repository: string; issueId: string; closedAt: string; number?: number };
+type Context = Pick<GitHubOperation, 'issue' | 'issueId' | 'pr'>;
 type Page = { nodes: any[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 
+class IssueStatusValidationError extends Error {}
+
+function failureReason(error: unknown) {
+  if (error instanceof GitHubRequestError) return error.message;
+  if (error instanceof IssueStatusValidationError) return `stage=validation category=invalid-response (${error.message})`;
+  return 'stage=reconciliation category=unexpected';
+}
+
+function issueNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 function requireData(value: unknown, message: string): asserts value {
-  if (!value) throw new Error(message);
+  if (!value) throw new IssueStatusValidationError(message);
 }
 function timestamp(value: unknown): number {
   requireData(typeof value === 'string' && Number.isFinite(Date.parse(value)), 'Invalid timestamp');
@@ -18,13 +32,13 @@ function next(page: Page): string | null {
   requireData(typeof page.pageInfo.endCursor === 'string' && page.pageInfo.endCursor, 'Missing cursor');
   return page.pageInfo.endCursor;
 }
-async function graphql(query: string, variables: { number?: number; item?: string; [key: string]: unknown }, token: string): Promise<any> {
+async function graphql(query: string, variables: { item?: string; [key: string]: unknown }, token: string, context: Context): Promise<any> {
   const document = /^(query|mutation) (IssueStatus[A-Za-z]+)\(/.exec(query);
   requireData(document, 'Invalid GitHub operation');
   const kind = document[1] === 'query' ? 'read' : 'write';
   const expectedItem = kind === 'write' ? variables.item : undefined;
   requireData(kind === 'read' || typeof expectedItem === 'string', 'Missing mutation item');
-  return runGitHubRequest({ kind, operation: document[2], pr: variables.number }, async signal => {
+  return runGitHubRequest({ ...context, kind, operation: document[2] }, async signal => {
     const { body, response } = await requestGitHubJson('https://api.github.com/graphql', {
       method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }),
@@ -33,7 +47,7 @@ async function graphql(query: string, variables: { number?: number; item?: strin
   });
 }
 
-async function state(input: { repository: string; issueId: string; closedAt?: string }, token: string) {
+async function state(input: { repository: string; issueId: string; closedAt?: string }, token: string, context: Context) {
   let cursor: string | null = null;
   let issue: any;
   const events: any[] = [];
@@ -49,7 +63,7 @@ async function state(input: { repository: string; issueId: string; closedAt?: st
           pageInfo { hasNextPage endCursor }
         }
       } }
-    }`, { id: input.issueId, cursor }, token);
+    }`, { id: input.issueId, cursor }, token, context);
     issue = data.node;
     requireData(issue && typeof issue.__typename === 'string', 'Missing issue');
     if (issue.__typename !== 'Issue') return null;
@@ -87,7 +101,7 @@ async function state(input: { repository: string; issueId: string; closedAt?: st
           fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name updatedAt } }
         } pageInfo { hasNextPage endCursor }
       } } }
-    }`, { id: input.issueId, cursor }, token);
+    }`, { id: input.issueId, cursor }, token, context);
     const page = data.node?.projectItems;
     cursor = next(page);
     for (const item of page.nodes) {
@@ -106,7 +120,7 @@ async function state(input: { repository: string; issueId: string; closedAt?: st
   return card ? { card, closed: issue.closed, closedAt: issue.closedAt, reason: issue.stateReason, reopenedAt } : null;
 }
 
-async function project(token: string, id: string, target: string) {
+async function project(token: string, id: string, target: 'Done' | 'Ready for build', context: Context) {
   let cursor: string | null = null;
   const seen = new Set<string>();
   do {
@@ -117,7 +131,7 @@ async function project(token: string, id: string, target: string) {
           pageInfo { hasNextPage endCursor }
         }
       } }
-    }`, { cursor }, token);
+    }`, { cursor }, token, context);
     const value = data.organization?.projectV2;
     requireData(value?.id === id && value.viewerCanUpdate === true, 'Project unavailable or not writable');
     cursor = next(value.fields);
@@ -129,23 +143,23 @@ async function project(token: string, id: string, target: string) {
     }
     if (cursor) { requireData(!seen.has(cursor), 'Repeated fields cursor'); seen.add(cursor); }
   } while (cursor);
-  throw new Error('Project lacks Status');
+  throw new IssueStatusValidationError('Project lacks Status');
 }
 
-async function update(card: any, config: { field: string; option: string }, token: string) {
+async function update(card: any, config: { field: string; option: string }, token: string, context: Context) {
   await graphql(`mutation IssueStatusUpdate($project: ID!, $item: ID!, $field: ID!, $option: String!) {
     updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field,
       value: { singleSelectOptionId: $option } }) { projectV2Item { id } }
-  }`, { project: card.project.id, item: card.id, ...config }, token);
+  }`, { project: card.project.id, item: card.id, ...config }, token, context);
 }
 
-async function api(path: string, token: string): Promise<any> {
+async function api(path: string, token: string, context: Context): Promise<any> {
   const compare = /^\/compare\/([a-f0-9]{40})\.\.\.[a-f0-9]{40}\?per_page=1$/.exec(path);
   const operation = compare ? 'GET compare'
     : /^\/deployments\/\d+\/statuses\?per_page=1$/.test(path) ? 'GET deployment statuses'
     : /^\/deployments\?environment=production&per_page=100&page=\d+$/.test(path) ? 'GET deployments' : undefined;
   requireData(operation, 'Invalid GitHub REST resource');
-  return runGitHubRequest({ kind: 'read', operation, sha: compare?.[1] }, async signal => {
+  return runGitHubRequest({ ...context, kind: 'read', operation, sha: compare?.[1] }, async signal => {
     const { body } = await requestGitHubJson(`https://api.github.com/repos/${frontend}${path}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
     }, signal);
@@ -156,8 +170,8 @@ function sha(value: unknown): string {
   requireData(typeof value === 'string' && /^[0-9a-f]{40}$/.test(value), 'Invalid commit SHA');
   return value;
 }
-async function contains(base: string, head: string, token: string): Promise<boolean> {
-  const value = await api(`/compare/${sha(base)}...${sha(head)}?per_page=1`, token);
+async function contains(base: string, head: string, token: string, context: Context): Promise<boolean> {
+  const value = await api(`/compare/${sha(base)}...${sha(head)}?per_page=1`, token, context);
   requireData(['ahead', 'behind', 'identical', 'diverged'].includes(value.status)
     && value.base_commit?.sha === base && value.merge_base_commit?.sha, 'Incomplete comparison');
   return ['ahead', 'identical'].includes(value.status) && value.merge_base_commit.sha === base;
@@ -173,7 +187,7 @@ function merged(pr: any): boolean {
   timestamp(pr.mergedAt); sha(pr.mergeCommit?.oid);
   return true;
 }
-async function links(id: string, token: string) {
+async function links(id: string, token: string, context: Context) {
   const prs: any[] = [];
   const seen = new Set<string>();
   let cursor: string | null = null;
@@ -184,24 +198,24 @@ async function links(id: string, token: string) {
           nodes { ${prFields} } pageInfo { hasNextPage endCursor }
         }
       } }
-    }`, { id, cursor }, token);
+    }`, { id, cursor }, token, context);
     const page = data.node?.closedByPullRequestsReferences;
     cursor = next(page);
     for (const pr of page.nodes) {
       if (!merged(pr)) continue;
-      requireData(await contains(pr.mergeCommit.oid, sha(pr.repository.defaultBranchRef?.target?.oid), token), 'Linked merge outside default branch');
+      requireData(await contains(pr.mergeCommit.oid, sha(pr.repository.defaultBranchRef?.target?.oid), token, context), 'Linked merge outside default branch');
       prs.push(pr);
     }
     if (cursor) { requireData(!seen.has(cursor), 'Repeated links cursor'); seen.add(cursor); }
   } while (cursor);
   let latest: any;
   for (const pr of prs) {
-    if (!latest || await contains(latest.mergeCommit.oid, pr.mergeCommit.oid, token)) latest = pr;
-    else requireData(await contains(pr.mergeCommit.oid, latest.mergeCommit.oid, token), 'Ambiguous linked merge order');
+    if (!latest || await contains(latest.mergeCommit.oid, pr.mergeCommit.oid, token, context)) latest = pr;
+    else requireData(await contains(pr.mergeCommit.oid, latest.mergeCommit.oid, token, context), 'Ambiguous linked merge order');
   }
   return { latest, prs };
 }
-async function pullRequest(number: number, token: string) {
+async function pullRequest(number: number, token: string, context: Context) {
   const refs = new Map<string, any>();
   const seen = new Set<string>();
   let cursor: string | null = null;
@@ -216,12 +230,12 @@ async function pullRequest(number: number, token: string) {
           }
         }
       }
-    }`, { number, cursor }, token);
+    }`, { number, cursor }, token, context);
     pr = data.repository?.pullRequest;
     requireData(pr, 'Missing PR');
     if (!merged(pr)) return null;
     requireData(pr.number === number && data.repository.nameWithOwner === frontend, 'PR repository mismatch');
-    requireData(await contains(pr.mergeCommit.oid, sha(data.repository.defaultBranchRef?.target?.oid), token), 'Merge outside default branch');
+    requireData(await contains(pr.mergeCommit.oid, sha(data.repository.defaultBranchRef?.target?.oid), token, context), 'Merge outside default branch');
     cursor = next(pr.closingIssuesReferences);
     for (const issue of pr.closingIssuesReferences.nodes) {
       requireData(issue?.id && Number.isSafeInteger(issue.number) && issue.number > 0 && issue.repository?.nameWithOwner, 'Incomplete linked issue');
@@ -232,14 +246,14 @@ async function pullRequest(number: number, token: string) {
   return { pr, refs: [...refs.values()] };
 }
 
-async function laterProduction(input: Input, token: string): Promise<boolean> {
-  const { latest, prs } = await links(input.issueId, token);
+async function laterProduction(input: Input, token: string, context: Context): Promise<boolean> {
+  const { latest, prs } = await links(input.issueId, token, context);
   if (!latest) return false;
   // A merge after this closure cannot make its delayed event undo an earlier production result.
   const candidates = timestamp(latest.mergedAt) > timestamp(input.closedAt) ? prs : [latest];
   const records: any[] = [];
   for (let page = 1; ; page++) {
-    const batch = await api(`/deployments?environment=production&per_page=100&page=${page}`, token);
+    const batch = await api(`/deployments?environment=production&per_page=100&page=${page}`, token, context);
     requireData(Array.isArray(batch), 'Incomplete production history');
     for (const record of batch) {
       requireData(Number.isSafeInteger(record?.id) && record.id > 0 && record.environment === 'production', 'Invalid production record');
@@ -251,35 +265,35 @@ async function laterProduction(input: Input, token: string): Promise<boolean> {
   records.sort((a, b) => b.id - a.id);
   if (!records.length) return false;
   const read = async (record: any) => {
-    const statuses = await api(`/deployments/${record.id}/statuses?per_page=1`, token);
+    const statuses = await api(`/deployments/${record.id}/statuses?per_page=1`, token, context);
     requireData(Array.isArray(statuses) && statuses[0]?.state, 'Missing production status');
     const successAt = timestamp(statuses[0].created_at);
     if (successAt <= timestamp(input.closedAt)) return { record, payload: null, successAt };
     if (statuses[0].state !== 'success') return null;
     let payload;
     try { payload = typeof record.payload === 'string' ? JSON.parse(record.payload) : record.payload; }
-    catch { throw new Error('Invalid production payload'); }
+    catch { throw new IssueStatusValidationError('Invalid production payload'); }
     requireData(['deploy', 'rollback'].includes(payload?.action) && record.task === payload.action, 'Invalid production action');
     sha(record.sha); sha(payload.notification?.base_sha);
     requireData(successAt >= timestamp(record.created_at), 'Invalid production order');
     const base = payload.notification.base_sha;
-    requireData(await contains(payload.action === 'deploy' ? base : record.sha, payload.action === 'deploy' ? record.sha : base, token), 'Invalid production direction');
+    requireData(await contains(payload.action === 'deploy' ? base : record.sha, payload.action === 'deploy' ? record.sha : base, token, context), 'Invalid production direction');
     return { record, payload, successAt };
   };
   const current = await read(records[0]);
   requireData(current, 'Latest production attempt is not success');
   if (current.successAt <= timestamp(input.closedAt)) return false;
   for (const pr of candidates) {
-    const present = await contains(pr.mergeCommit.oid, current.record.sha, token);
+    const present = await contains(pr.mergeCommit.oid, current.record.sha, token, context);
     for (const record of records) {
       const operation = record.id === current.record.id ? current : await read(record);
       if (!operation || operation.successAt <= timestamp(input.closedAt)
         || timestamp(pr.mergedAt) > operation.successAt) continue;
       if (operation.payload.action === 'deploy') {
-        if (present && await contains(pr.mergeCommit.oid, record.sha, token)
-          && !await contains(pr.mergeCommit.oid, operation.payload.notification.base_sha, token)) return true;
-      } else if (!present && !await contains(pr.mergeCommit.oid, record.sha, token)
-        && await contains(pr.mergeCommit.oid, operation.payload.notification.base_sha, token)) return true;
+        if (present && await contains(pr.mergeCommit.oid, record.sha, token, context)
+          && !await contains(pr.mergeCommit.oid, operation.payload.notification.base_sha, token, context)) return true;
+      } else if (!present && !await contains(pr.mergeCommit.oid, record.sha, token, context)
+        && await contains(pr.mergeCommit.oid, operation.payload.notification.base_sha, token, context)) return true;
     }
   }
   return false;
@@ -290,16 +304,17 @@ export async function reconcileClosedIssue(input: Input, token: string): Promise
   requireData(input.repository?.startsWith(`${owner}/`) && /^[\w.-]+$/.test(input.repository.slice(owner.length + 1)), 'Invalid repository');
   requireData(typeof input.issueId === 'string' && input.issueId && token, 'Missing issue ID or token');
   timestamp(input.closedAt);
-  const initial = await state(input, token);
+  const context = { issue: input.number, issueId: input.issueId };
+  const initial = await state(input, token, context);
   if (!initial) return 'skipped';
-  if (input.repository === frontend && initial.reason === 'COMPLETED' && await laterProduction(input, token)) return 'skipped';
+  if (input.repository === frontend && initial.reason === 'COMPLETED' && await laterProduction(input, token, context)) return 'skipped';
   if (initial.card.fieldValueByName?.name === 'Done') return 'unchanged';
   // Check configuration before the final issue read.
-  const config = await project(token, initial.card.project.id, 'Done');
-  const latest = await state(input, token);
+  const config = await project(token, initial.card.project.id, 'Done', context);
+  const latest = await state(input, token, context);
   if (JSON.stringify(latest) !== JSON.stringify(initial)) return 'skipped';
-  if (input.repository === frontend && initial.reason === 'COMPLETED' && await laterProduction(input, token)) return 'skipped';
-  await update(initial.card, config, token);
+  if (input.repository === frontend && initial.reason === 'COMPLETED' && await laterProduction(input, token, context)) return 'skipped';
+  await update(initial.card, config, token, context);
   return 'changed';
 }
 
@@ -308,9 +323,10 @@ export async function reconcileMergedPullRequest(input: { repository: string; nu
   const result = { changed: 0, skipped: 0, errors: [] as string[] };
   if (input.repository !== frontend) return result;
   requireData(Number.isSafeInteger(input.number) && input.number > 0 && token, 'Invalid PR number or token');
-  const initial = await pullRequest(input.number, token);
+  const initial = await pullRequest(input.number, token, { pr: input.number });
   if (!initial) return result;
   for (const issue of initial.refs) {
+    const context = { pr: input.number, issue: issue.number };
     try {
       const skip = (reason: string) => {
         result.skipped++;
@@ -318,12 +334,12 @@ export async function reconcileMergedPullRequest(input: { repository: string; nu
       };
       if (issue.repository.nameWithOwner !== frontend) { skip('foreign issue'); continue; }
       const inputIssue = { repository: frontend, issueId: issue.id };
-      const snapshot = await state(inputIssue, token);
+      const snapshot = await state(inputIssue, token, context);
       const ineligible = async (value: Awaited<ReturnType<typeof state>>, pr: any) => {
         if (!value) return 'missing issue or Scrumban card';
         if (value.closed) return 'issue already closed';
         if (value.reopenedAt >= timestamp(pr.mergedAt)) return 'manual reopen after merge';
-        const { latest } = await links(issue.id, token);
+        const { latest } = await links(issue.id, token, context);
         if (!latest || latest.number !== input.number || latest.mergeCommit.oid !== pr.mergeCommit.oid) return 'newer or missing native-linked merge';
         const status = value.card.fieldValueByName;
         if (status?.name === 'Ready for build') return 'already Ready for build';
@@ -333,45 +349,67 @@ export async function reconcileMergedPullRequest(input: { repository: string; nu
       };
       const reason = await ineligible(snapshot, initial.pr);
       if (reason) { skip(reason); continue; }
-      const config = await project(token, snapshot!.card.project.id, 'Ready for build');
-      const currentPR = await pullRequest(input.number, token);
-      const current = await state(inputIssue, token);
+      const config = await project(token, snapshot!.card.project.id, 'Ready for build', context);
+      const currentPR = await pullRequest(input.number, token, context);
+      const current = await state(inputIssue, token, context);
       if (!currentPR || !currentPR.refs.some(ref => ref.id === issue.id) || JSON.stringify(current) !== JSON.stringify(snapshot)) { skip('state or PR changed before write'); continue; }
       const currentReason = await ineligible(current, currentPR.pr);
       if (currentReason) { skip(currentReason); continue; }
-      await update(current!.card, config, token);
+      await update(current!.card, config, token, context);
       result.changed++;
       console.log(`issue #${issue.number}: PR #${input.number}; -> Ready for build; changed`);
     } catch (error) {
-      result.errors.push(`issue #${issue.number}: ${error instanceof Error ? error.message : 'Issue status failed'}`);
+      result.errors.push(`PR #${input.number}, issue #${issue.number}: ${failureReason(error)}. Card status was not confirmed.`);
     }
   }
   return result;
 }
 
+async function reportFailures(errors: string[], summaryPath?: string) {
+  for (const error of errors) console.error(error);
+  if (summaryPath) {
+    try {
+      await appendFile(summaryPath, `\n### Issue status reconciliation failed\n\n${errors.map(error => `- ${error}`).join('\n')}\n`);
+    } catch {
+      console.error('Could not write issue status to the Actions Summary.');
+    }
+  }
+  return 1;
+}
+
+/** Runs the reconciliation for an Actions event and returns the CLI exit code. */
+export async function handleIssueStatusEvent(event: any, env: NodeJS.ProcessEnv) {
+  let subject = 'Event';
+  try {
+    const isMerge = env.GITHUB_EVENT_NAME === 'pull_request' && event.pull_request?.merged === true;
+    if (event.action !== 'closed' || (env.GITHUB_EVENT_NAME !== 'issues' && !isMerge)) return 0;
+    const number = isMerge ? event.pull_request?.number : event.issue?.number;
+    const issueId = event.issue?.node_id;
+    if (isMerge) subject = issueNumber(number) ? `PR #${number}` : 'PR';
+    else subject = issueNumber(number) ? `Issue #${number}` : safeIssueId(issueId) ? `Issue ${issueId}` : 'Issue';
+
+    const repository = env.GITHUB_REPOSITORY ?? '';
+    requireData(event.repository?.full_name === repository, 'Event repository mismatch');
+    const token = env.ADD_TO_PROJECT_PAT ?? '';
+    let result;
+    if (isMerge) {
+      result = await reconcileMergedPullRequest({ repository, number }, token);
+    } else {
+      requireData(!event.issue?.pull_request, 'Expected issue, not PR');
+      result = await reconcileClosedIssue({ repository, issueId, closedAt: event.issue?.closed_at, number }, token);
+    }
+    console.log(`Issue status: ${typeof result === 'string' ? result : JSON.stringify(result)}`);
+    return typeof result !== 'string' && result.errors.length ? reportFailures(result.errors, env.GITHUB_STEP_SUMMARY) : 0;
+  } catch (error) {
+    return reportFailures([`${subject}: ${failureReason(error)}. Reconciliation stopped.`], env.GITHUB_STEP_SUMMARY);
+  }
+}
+
 if (import.meta.main) {
   try {
     const event = await Bun.file(process.env.GITHUB_EVENT_PATH ?? '').json();
-    const eventName = process.env.GITHUB_EVENT_NAME;
-    if (event.action === 'closed' && (eventName === 'issues' || (eventName === 'pull_request' && event.pull_request?.merged === true))) {
-      const repository = process.env.GITHUB_REPOSITORY ?? '';
-      requireData(event.repository?.full_name === repository, 'Event repository mismatch');
-      const token = process.env.ADD_TO_PROJECT_PAT ?? '';
-      let result;
-      if (eventName === 'issues') {
-        requireData(!event.issue?.pull_request, 'Expected issue, not PR');
-        result = await reconcileClosedIssue({ repository, issueId: event.issue?.node_id, closedAt: event.issue?.closed_at }, token);
-      } else {
-        result = await reconcileMergedPullRequest({ repository, number: event.pull_request?.number }, token);
-        if (result.errors.length) {
-          for (const error of result.errors) console.error(error);
-          process.exitCode = 1;
-        }
-      }
-      console.log(`Issue status: ${typeof result === 'string' ? result : JSON.stringify(result)}`);
-    }
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : 'Issue status failed');
-    process.exitCode = 1;
+    process.exitCode = await handleIssueStatusEvent(event, process.env);
+  } catch {
+    process.exitCode = await reportFailures(['Event: stage=input category=invalid-event. Reconciliation stopped.'], process.env.GITHUB_STEP_SUMMARY);
   }
 }

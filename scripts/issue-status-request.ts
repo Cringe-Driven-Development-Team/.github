@@ -4,6 +4,7 @@ export interface GitHubOperation {
   kind: 'read' | 'write';
   pr?: number;
   issue?: number;
+  issueId?: string;
   sha?: string;
 }
 
@@ -34,6 +35,9 @@ class GitHubFailure extends Error {
   }
 }
 
+/** Сообщение об окончательном отказе, собранное из проверенных полей запроса. */
+export class GitHubRequestError extends Error {}
+
 const defaultClock: RetryClock = { now: () => Date.now(), sleep: ms => Bun.sleep(ms) };
 const maxDate = 8.64e15;
 
@@ -41,11 +45,16 @@ function safeNumber(value?: number) {
   return value !== undefined && Number.isSafeInteger(value) && value > 0;
 }
 
-function operationFields({ operation, pr, issue, sha }: GitHubOperation) {
+/** Проверяет формат современных и устаревших GitHub node ID для issue. */
+export function safeIssueId(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:I_[A-Za-z0-9_-]{1,120}|MDU6SXNzdWU[A-Za-z0-9+/]{1,108}={0,2})$/.test(value);
+}
+
+function operationFields({ operation, pr, issue, issueId, sha }: GitHubOperation) {
   return [
     'operation=' + (/^(?:[A-Za-z_][A-Za-z0-9_]{0,79}|GET (?:compare|deployments|deployment statuses))$/.test(operation) ? operation : 'GitHub'),
     safeNumber(pr) ? 'pr=' + pr : '',
-    safeNumber(issue) ? 'issue=' + issue : '',
+    safeNumber(issue) ? 'issue=' + issue : safeIssueId(issueId) ? 'issueId=' + issueId : '',
     sha && /^[a-f0-9]{40}$/.test(sha) ? 'sha=' + sha : '',
   ].filter(Boolean).join(' ');
 }
@@ -98,7 +107,7 @@ export async function runGitHubRequest<T>(
         : '';
       const message = `GitHub ${operation} ${failureFields(details)} attempt=${attempt} decision=${retry ? 'retry' : 'stop'}${timing}`;
       console.warn(message);
-      if (!retry) throw new Error(message);
+      if (!retry) throw new GitHubRequestError(message);
       if (details.category === 'rate-limit' && details.retryAfterMs === undefined && details.retryAt === undefined) fallbackDelay = 120_000;
       budget -= delay;
       await clock.sleep(delay);
