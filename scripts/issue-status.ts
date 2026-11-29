@@ -1,3 +1,5 @@
+import { graphData, requestGitHubJson, runGitHubRequest } from './issue-status-request.ts';
+
 const owner = 'Cringe-Driven-Development-Team';
 const frontend = `${owner}/frontend`;
 type Input = { repository: string; issueId: string; closedAt: string };
@@ -16,20 +18,19 @@ function next(page: Page): string | null {
   requireData(typeof page.pageInfo.endCursor === 'string' && page.pageInfo.endCursor, 'Missing cursor');
   return page.pageInfo.endCursor;
 }
-async function graphql(query: string, variables: object, token: string): Promise<any> {
-  let response: Response;
-  try {
-    response = await fetch('https://api.github.com/graphql', {
+async function graphql(query: string, variables: { number?: number; item?: string; [key: string]: unknown }, token: string): Promise<any> {
+  const document = /^(query|mutation) (IssueStatus[A-Za-z]+)\(/.exec(query);
+  requireData(document, 'Invalid GitHub operation');
+  const kind = document[1] === 'query' ? 'read' : 'write';
+  const expectedItem = kind === 'write' ? variables.item : undefined;
+  requireData(kind === 'read' || typeof expectedItem === 'string', 'Missing mutation item');
+  return runGitHubRequest({ kind, operation: document[2], pr: variables.number }, async signal => {
+    const { body, response } = await requestGitHubJson('https://api.github.com/graphql', {
       method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(20_000),
-    });
-  } catch { throw new Error('GitHub request failed'); }
-  requireData(response.ok, `GitHub HTTP ${response.status}`);
-  let result;
-  try { result = await response.json(); } catch { throw new Error('Invalid GitHub JSON'); }
-  // API messages may reflect request data; do not print credentials or response bodies.
-  requireData(result?.data && !result.errors?.length, 'GitHub GraphQL failed');
-  return result.data;
+      body: JSON.stringify({ query, variables }),
+    }, signal);
+    return graphData(body, response, expectedItem);
+  });
 }
 
 async function state(input: { repository: string; issueId: string; closedAt?: string }, token: string) {
@@ -132,23 +133,24 @@ async function project(token: string, id: string, target: string) {
 }
 
 async function update(card: any, config: { field: string; option: string }, token: string) {
-  const data = await graphql(`mutation IssueStatusUpdate($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  await graphql(`mutation IssueStatusUpdate($project: ID!, $item: ID!, $field: ID!, $option: String!) {
     updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field,
       value: { singleSelectOptionId: $option } }) { projectV2Item { id } }
   }`, { project: card.project.id, item: card.id, ...config }, token);
-  requireData(data.updateProjectV2ItemFieldValue?.projectV2Item?.id === card.id, 'Status mutation unconfirmed');
 }
 
 async function api(path: string, token: string): Promise<any> {
-  let response: Response;
-  try {
-    response = await fetch(`https://api.github.com/repos/${frontend}${path}`, {
+  const compare = /^\/compare\/([a-f0-9]{40})\.\.\.[a-f0-9]{40}\?per_page=1$/.exec(path);
+  const operation = compare ? 'GET compare'
+    : /^\/deployments\/\d+\/statuses\?per_page=1$/.test(path) ? 'GET deployment statuses'
+    : /^\/deployments\?environment=production&per_page=100&page=\d+$/.test(path) ? 'GET deployments' : undefined;
+  requireData(operation, 'Invalid GitHub REST resource');
+  return runGitHubRequest({ kind: 'read', operation, sha: compare?.[1] }, async signal => {
+    const { body } = await requestGitHubJson(`https://api.github.com/repos/${frontend}${path}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch { throw new Error('GitHub request failed'); }
-  requireData(response.ok, `GitHub HTTP ${response.status}`);
-  try { return await response.json(); } catch { throw new Error('Invalid GitHub JSON'); }
+    }, signal);
+    return body;
+  });
 }
 function sha(value: unknown): string {
   requireData(typeof value === 'string' && /^[0-9a-f]{40}$/.test(value), 'Invalid commit SHA');
@@ -339,7 +341,7 @@ export async function reconcileMergedPullRequest(input: { repository: string; nu
       if (currentReason) { skip(currentReason); continue; }
       await update(current!.card, config, token);
       result.changed++;
-      console.log(`issue #${issue.number}: PR #${input.number}; open/${snapshot!.card.fieldValueByName?.name ?? '?'} -> Ready for build; changed`);
+      console.log(`issue #${issue.number}: PR #${input.number}; -> Ready for build; changed`);
     } catch (error) {
       result.errors.push(`issue #${issue.number}: ${error instanceof Error ? error.message : 'Issue status failed'}`);
     }

@@ -1,11 +1,25 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { reconcileClosedIssue, reconcileMergedPullRequest } from '../scripts/issue-status.ts';
 const merge = reconcileMergedPullRequest;
 
 const org = 'Cringe-Driven-Development-Team';
 const when = '2026-11-04T18:29:47Z';
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { globalThis.fetch = originalFetch; mock.restore(); });
+
+function retryClock() {
+  const delays: number[] = [];
+  const messages: string[] = [];
+  let now = Date.parse(when);
+  spyOn(Date, 'now').mockImplementation(() => now);
+  spyOn(Bun, 'sleep').mockImplementation(async (ms) => {
+    delays.push(Number(ms));
+    now += Number(ms);
+  });
+  spyOn(console, 'warn').mockImplementation((message) => { messages.push(String(message)); });
+  return { delays, messages };
+}
+
 
 function fixture(repo = 'frontend') {
   const input = { repository: `${org}/${repo}`, issueId: 'I_119', closedAt: when };
@@ -21,7 +35,15 @@ function fixture(repo = 'frontend') {
   const page = (nodes: any[], cursor: string | null) => state.paged && !cursor
     ? { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'page2' } }
     : { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
+  const replies: Record<string, ((signal: AbortSignal) => Response)[]> = {};
+  const sends: Record<string, AbortSignal[]> = {};
   globalThis.fetch = (async (url: any, init: any) => {
+    const operation = String(url).includes('/compare/') ? 'compare'
+      : String(url).includes('/deployments') ? 'deployments'
+      : JSON.parse(init.body).query.match(/^(?:query|mutation) (\w+)/)?.[1];
+    (sends[operation] ??= []).push(init.signal);
+    const reply = replies[operation]?.shift();
+    if (reply) return reply(init.signal);
     if (String(url).includes('/deployments') || String(url).includes('/compare/')) {
       expect(init.headers.Authorization).toBe('Bearer test-token');
       if (String(url).includes('/statuses')) {
@@ -62,7 +84,7 @@ function fixture(repo = 'frontend') {
     if (query.includes('IssueStatusProject')) return Response.json({ data: { organization: { projectV2: { ...project, fields: page(fields, v.cursor) } } } });
     throw Error(`Unexpected query ${query}`);
   }) as typeof fetch;
-  return state;
+  return Object.assign(state, { replies, sends });
 }
 
 test.each([
@@ -158,11 +180,143 @@ test.each(['reopen', 'reclose', 'status'])('changed %s before write prevents a s
 
 test.each(['http', '403', 'graphql', 'data', 'mutation'])('%s failure is visible and does not reveal token', async kind => {
   const f = fixture(); f.error = kind;
+  const { messages } = retryClock();
   let caught: unknown;
   try { await reconcileClosedIssue(f.input, 'test-token'); } catch (error) { caught = error; }
   expect(caught).toBeInstanceOf(Error);
-  expect(String(caught)).not.toContain('test-token');
+  expect(String(caught) + messages.join(' ')).not.toContain('test-token');
   expect(f.writes).toEqual([]);
+});
+
+test('temporary REST failures stop after three sends and report the last response', async () => {
+  const { delays, messages } = retryClock();
+  const f = fixture();
+  f.linkedPRs.push({
+    number: 22, merged: true, mergedAt: when, baseRefName: 'main', mergeCommit: { oid: 'b'.repeat(40) },
+    repository: { nameWithOwner: f.input.repository, defaultBranchRef: { name: 'main', target: { oid: 'c'.repeat(40) } } },
+  });
+  f.replies.compare = [500, 502, 503].map((status) => () => new Response('test-token', {
+    status, headers: { 'x-github-request-id': 'AAAA:BBBB:CCCC' },
+  }));
+  await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(/GET compare.*category=http.*status=503.*requestId=AAAA:BBBB:CCCC.*attempt=3.*decision=stop/);
+  expect(delays).toEqual([1000, 2000]);
+  expect(f.sends.compare).toHaveLength(3);
+  expect(messages.join(' ')).not.toContain('test-token');
+  expect(f.writes).toEqual([]);
+});
+
+test('a response body timeout retries with a fresh 20-second timeout', async () => {
+  const { delays, messages } = retryClock();
+  const timers: number[] = [];
+  let controller: AbortController;
+  spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    timers.push(ms);
+    controller = new AbortController();
+    return controller.signal;
+  });
+  const f = fixture('backend');
+  f.replies.IssueStatusIssue = [() => new Response(new ReadableStream({
+    pull(stream) {
+      controller.abort();
+      stream.error(new Error('test-token'));
+    },
+  }))];
+  expect(await reconcileClosedIssue(f.input, 'test-token')).toBe('changed');
+  expect(delays).toEqual([1000]);
+  expect(f.sends.IssueStatusIssue[0]).not.toBe(f.sends.IssueStatusIssue[1]);
+  expect(timers.slice(0, 2)).toEqual([20000, 20000]);
+  expect(messages.join(' ')).toContain('stage=body category=timeout');
+  expect(messages.join(' ')).not.toContain('test-token');
+  expect(f.writes).toHaveLength(1);
+});
+
+test.each([
+  ['exact budget', { 'retry-after': '70', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Date.parse(when) / 1000 + 90) }, [90000]],
+  ['over budget', { 'retry-after': '91' }, []],
+  ['Retry-After date', { 'retry-after': new Date(Date.parse(when) + 4000).toUTCString() }, [4000]],
+])('HTTP 403 rate limit uses the latest valid deadline: %s', async (_, headers, expected) => {
+  const { delays, messages } = retryClock();
+  const f = fixture('backend');
+  f.replies.IssueStatusIssue = [() => new Response('test-token', { status: 403, headers: headers as Record<string, string> })];
+  const run = reconcileClosedIssue(f.input, 'test-token');
+  if (expected.length) {
+    expect(await run).toBe('changed');
+    expect(f.sends.IssueStatusIssue).toHaveLength(3);
+  } else {
+    await expect(run).rejects.toThrow(/category=rate-limit.*decision=stop.*retryAt=2026-11-04T18:31:18/);
+    expect(f.sends.IssueStatusIssue).toHaveLength(1);
+  }
+  expect(delays).toEqual(expected);
+  expect(messages.join(' ')).not.toContain('test-token');
+});
+
+test('without server timing, wait 60 seconds and reject the next 120-second pause', async () => {
+  const { delays } = retryClock();
+  const f = fixture();
+  f.replies.IssueStatusIssue = [
+    () => Response.json({ message: 'You have exceeded a secondary rate limit. test-token' }, { status: 403 }),
+    () => new Response(null, { status: 429 }),
+  ];
+  await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(/category=rate-limit.*status=429.*attempt=2.*decision=stop.*retryAt=2026-11-04T18:32:47/);
+  expect(delays).toEqual([60000]);
+  expect(f.sends.IssueStatusIssue).toHaveLength(2);
+});
+
+test('a server deadline does not consume the first fallback pause', async () => {
+  const { delays } = retryClock();
+  const f = fixture();
+  f.issue.closed = false;
+  f.replies.IssueStatusIssue = [
+    () => new Response(null, { status: 429, headers: { 'retry-after': '5' } }),
+    () => new Response(null, { status: 429 }),
+  ];
+  expect(await reconcileClosedIssue(f.input, 'test-token')).toBe('skipped');
+  expect(delays).toEqual([5000, 60000]);
+  expect(f.sends.IssueStatusIssue).toHaveLength(3);
+});
+
+test('HTTP 200 GraphQL RATE_LIMITED recovers on the next query', async () => {
+  const { delays, messages } = retryClock();
+  const f = fixture();
+  f.issue.closed = false;
+  f.replies.IssueStatusIssue = [() => Response.json({ errors: [{ extensions: { code: 'RATE_LIMITED' }, message: 'test-token' }] }, {
+    headers: { 'retry-after': '3' },
+  })];
+  expect(await reconcileClosedIssue(f.input, 'test-token')).toBe('skipped');
+  expect(delays).toEqual([3000]);
+  expect(f.sends.IssueStatusIssue).toHaveLength(2);
+  expect(messages.join(' ')).toContain('code=RATE_LIMITED');
+  expect(messages.join(' ')).not.toContain('test-token');
+});
+
+test.each([
+  ['http', () => new Response('test-token', { status: 403 }), /category=http.*status=403/],
+  ['mixed GraphQL errors', () => Response.json({ errors: [{ type: 'RATE_LIMITED' }, { type: 'FORBIDDEN', message: 'test-token' }] }), /category=graphql.*code=FORBIDDEN/],
+  ['malformed JSON', () => new Response('test-token'), /stage=body category=invalid-json/],
+])('%s is permanent', async (_, reply, reason) => {
+  const { delays, messages } = retryClock();
+  const f = fixture();
+  f.replies.IssueStatusIssue = [reply];
+  await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(reason);
+  expect(delays).toEqual([]);
+  expect(f.sends.IssueStatusIssue).toHaveLength(1);
+  expect(messages.join(' ')).not.toContain('test-token');
+});
+
+test.each([
+  ['network', () => { throw new Error('test-token'); }, /category=network/],
+  ['503', () => new Response('test-token', { status: 503 }), /category=http.*status=503/],
+  ['429', () => new Response('test-token', { status: 429, headers: { 'retry-after': '1' } }), /category=rate-limit.*status=429/],
+  ['GraphQL error', () => Response.json({ errors: [{ type: 'RATE_LIMITED', message: 'test-token' }] }), /category=rate-limit.*status=200/],
+  ['invalid confirmation', () => Response.json({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: 'test-token' } } } }), /category=invalid-response/],
+])('mutation %s stops after a single send', async (_, reply, reason) => {
+  const { delays, messages } = retryClock();
+  const f = fixture('backend');
+  f.replies.IssueStatusUpdate = [reply];
+  await expect(reconcileClosedIssue(f.input, 'test-token')).rejects.toThrow(reason);
+  expect(delays).toEqual([]);
+  expect(f.sends.IssueStatusUpdate).toHaveLength(1);
+  expect(messages.join(' ')).not.toContain('test-token');
 });
 
 test.each(['timeline', 'closer', 'permission', 'option', 'timestamp', 'id'])('invalid %s is not treated as a manual closure', async kind => {
@@ -235,7 +389,15 @@ function mergeFixture() {
   const page = (nodes: any[], cursor: string | null) => state.paged && !cursor
     ? { nodes: nodes.slice(0, 1), pageInfo: { hasNextPage: true, endCursor: 'page2' } }
     : { nodes: state.paged ? nodes.slice(1) : nodes, pageInfo: { hasNextPage: false, endCursor: null } };
+  const replies: Record<string, ((signal: AbortSignal) => Response)[]> = {};
+  const sends: Record<string, AbortSignal[]> = {};
   globalThis.fetch = (async (url: any, init: any) => {
+    const operation = String(url).includes('/compare/') ? 'compare'
+      : String(url).includes('/deployments') ? 'deployments'
+      : JSON.parse(init.body).query.match(/^(?:query|mutation) (\w+)/)?.[1];
+    (sends[operation] ??= []).push(init.signal);
+    const reply = replies[operation]?.shift();
+    if (reply) return reply(init.signal);
     if (init?.method === 'PATCH') { state.closeRequests.push(String(url)); throw Error('Must not close'); }
     if (String(url).includes('/compare/')) {
       const [base, head] = String(url).split('/compare/')[1].split('?')[0].split('...');
@@ -257,7 +419,7 @@ function mergeFixture() {
     }
     return previousFetch(url, init);
   }) as typeof fetch;
-  return state;
+  return Object.assign(state, { replies, sends });
 }
 
 test('merged default frontend PR advances open issue with no close request; retry is safe', async () => {
