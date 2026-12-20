@@ -149,6 +149,38 @@ test('partial deployment labels a failed service and reports unknown observed ve
   expect(card?.html).not.toContain('Выкатка бэка: успешно');
 });
 
+for (const title of ['Small change', '"'.repeat(115)]) test(`partial four-service result retains versions and footer with issue title ${title.length}`, async () => {
+  const f = fullCdFixture();
+  f.terminal.state = 'failure';
+  f.state.steps.push({ name: 'Verify deployment', conclusion: 'failure' });
+  for (const service of ['identity', 'workspace', 'environments', 'onlineconf'] as const) {
+    f.data.result.observed[service].source_sha = 'c'.repeat(40);
+    f.data.result.observed[service].image_ref = f.data.result.observed[service].image_ref.replace(/@sha256:.+$/, '@sha256:' + 'f'.repeat(64));
+    Object.assign(f.data.result.checks, { [service]: { image: 'failed', ready: 'failed' } });
+  }
+  f.api.changes = async (baseSha, headSha) => ({
+    baseSha, headSha, complete: true,
+    issues: [{ id: `${repo}#42`, repo, number: 42, title, prNumbers: [91] }],
+    prs: [{ number: 91, title: 'Related PR', url: `https://github.com/${repo}/pull/91`, mergeSha: headSha }],
+  });
+  const [card] = await projectRelease(status('failure'), f.api, config);
+  if (!card) throw new Error('Отсутствует карточка частичной выкатки');
+  expect(card.html).toContain('Выкатка бэка: частично');
+  for (const name of ['Identity', 'Workspace', 'Environments', 'OnlineConf']) {
+    const section = card.html.split(`<b>${name}</b>`)[1]?.split('\n\n')[0];
+    expect(section).toContain(`/commit/${'c'.repeat(40)}">ccccccc</a> · <code>ffffffff</code>`);
+    expect(section).toContain(`Цель: <a href="https://github.com/${repo}/commit/${B}">bbbbbbb</a>`);
+  }
+  expect(card.html).toContain('Этап сбоя: Verify deployment');
+  expect(card.html).toContain('Запустил: GrayMouse9');
+  expect(card.html.length).toBeLessThanOrEqual(4095);
+  expect(card.keyboard?.flat().filter(button => button.text.startsWith('Изменения ')).map(button => button.text))
+    .toEqual(['Изменения Identity', 'Изменения Workspace', 'Изменения Environments', 'Изменения OnlineConf']);
+  expect(card.keyboard?.flat().filter(button => button.text === 'PR #91')).toHaveLength(4);
+  expect(card.keyboard?.flat()).toContainEqual({ text: 'Полный отчёт', url: runUrl + '#summary' });
+  if (title === 'Small change') expect(card.html.split('Small change')).toHaveLength(5);
+});
+
 test('publishing an immutable release produces a separate prepared card', async () => {
   const { api, publications, data } = fixture();
   const newer = structuredClone(data.manifest);
