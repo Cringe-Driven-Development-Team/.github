@@ -116,12 +116,12 @@ test('full CD confirms all four services using image and ready evidence', async 
   const cards = await projectRelease(status(), f.api, config);
   expect(cards).toHaveLength(1);
   const [card] = cards;
-  expect(card!.html).toContain('Выкатка бэка: успешно');
+  if (!card) throw new Error('Отсутствует карточка полной выкатки');
+  expect(card.html).toContain('Выкатка бэка: успешно');
   for (const name of ['Identity', 'Workspace', 'Environments', 'OnlineConf'])
-    expect(card!.html).toContain('<b>' + name + '</b> · ✅ подтверждён');
-  expect(card?.html).toContain('OnlineConf');
-  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
-  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
+    expect(card.html).toContain('<b>' + name + '</b> · ✅ подтверждён');
+  expect(await checkReleaseNotice(card.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card.release!, f.api, config)).toEqual({ replace: card });
 });
 
 test('CD #23 refuses success when workspace readiness failed', async () => {
@@ -227,11 +227,12 @@ for (const firstInstall of [false, true]) test(`OnlineConf-only deployment exclu
     Reflect.deleteProperty(f.data.result.before, 'onlineconf');
   }
   const [card] = await projectRelease(status(), f.api, config);
-  expect(card?.html).toContain('OnlineConf');
+  if (!card) throw new Error('Отсутствует карточка выкатки OnlineConf');
+  expect(card.html).toContain('OnlineConf');
   expect(card?.html).toContain('Выкатка бэка: успешно');
   for (const neighbour of ['Identity', 'Workspace', 'Environments']) expect(card?.html).not.toContain(neighbour);
-  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
-  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
+  expect(await checkReleaseNotice(card.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card.release!, f.api, config)).toEqual({ replace: card });
 });
 
 for (const invalid of ['attempt', 'deployment-id', 'digest', 'package', 'manifest-image', 'status-author', 'zip-path', 'success-check', 'foreign-run', 'archive', 'protocol', 'migration'] as const) {
@@ -315,10 +316,11 @@ test('full rollback verifies source releases of each service in a mixed confirme
     environments: { image: 'passed', ready: 'passed' }, onlineconf: { image: 'passed', ready: 'passed' },
   });
   const [card] = await projectRelease(status(), f.api, config);
-  expect(card?.html).toContain('Откат бэка: успешно');
+  if (!card) throw new Error('Отсутствует карточка отката');
+  expect(card.html).toContain('Откат бэка: успешно');
   expect(card?.html).toContain('OnlineConf');
-  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
-  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
+  expect(await checkReleaseNotice(card.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card.release!, f.api, config)).toEqual({ replace: card });
   expect(card?.html).toContain('Environments');
   expect(card?.release?.key).toBe(`result:${repo}:rollback:20:1`);
   expect(f.state.calls.some(path => path.endsWith('/releases/tags/release-' + A))).toBe(true);
