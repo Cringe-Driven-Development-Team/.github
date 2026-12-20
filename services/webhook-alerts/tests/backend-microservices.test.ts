@@ -27,6 +27,11 @@ function fixture() {
   Object.assign(state.current, data.deployment);
   state.extra = (url, init) => {
     const path = url.pathname.replace(`/repos/${repo}`, '');
+    const accept = new Headers(init?.headers).get('accept');
+    if (path.startsWith('/releases/assets/') && accept !== 'application/octet-stream')
+      return new Response(null, { status: 415 });
+    if (path === '/actions/artifacts/7/zip' && accept !== 'application/vnd.github+json')
+      return new Response(null, { status: 415 });
     if (path === '/deployments/2/statuses') return Response.json([terminal]);
     for (const [index, release] of publications.entries()) {
       const rowId = 3 + index * 100;
