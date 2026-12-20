@@ -77,16 +77,18 @@ function fixture() {
   };
 }
 
-function cd23Fixture() {
+function fullCdFixture() {
   const f = fixture();
-  f.data.deployment.payload.selected_services.push('environments');
-  f.data.result.selected_services.push('environments');
-  const { image_ref, source_sha, migration_version } = f.data.manifest.services.environments;
-  const version = { image_ref, source_sha, migration_version, protocol_revision: f.data.manifest.protocol_revision };
-  f.data.deployment.payload.desired.environments = { ...version };
-  f.data.result.desired.environments = { ...version };
-  f.data.result.observed.environments = { ...version };
-  Object.assign(f.data.result.checks, { environments: { image: 'passed', ready: 'passed' } });
+  for (const service of ['environments', 'onlineconf'] as const) {
+    f.data.deployment.payload.selected_services.push(service);
+    f.data.result.selected_services.push(service);
+    const { image_ref, source_sha, migration_version } = f.data.manifest.services[service];
+    const version = { image_ref, source_sha, migration_version, protocol_revision: f.data.manifest.protocol_revision };
+    f.data.deployment.payload.desired[service] = { ...version };
+    f.data.result.desired[service] = { ...version };
+    f.data.result.observed[service] = { ...version };
+    Object.assign(f.data.result.checks, { [service]: { image: 'passed', ready: 'passed' } });
+  }
   return f;
 }
 
@@ -103,29 +105,33 @@ test('uses trusted mixed-service inventory and excludes unaffected services from
   expect(card?.html).toContain('Identity');
   expect(card?.html).toContain('Workspace');
   expect(card?.html).not.toContain('Environments');
+  expect(card?.html).not.toContain('OnlineConf');
   expect(card?.html).toContain('bbbbbbb');
   expect(card?.release?.key).toBe(`result:${repo}:deploy:20:1`);
   expect(state.calls.some(path => path.includes('backend-deployment-20-1'))).toBe(true);
 });
 
-test('CD #23 confirms all three services using image and ready evidence', async () => {
-  const f = cd23Fixture();
+test('full CD confirms all four services using image and ready evidence', async () => {
+  const f = fullCdFixture();
   const cards = await projectRelease(status(), f.api, config);
   expect(cards).toHaveLength(1);
   const [card] = cards;
   expect(card!.html).toContain('Выкатка бэка: успешно');
-  for (const name of ['Identity', 'Workspace', 'Environments'])
+  for (const name of ['Identity', 'Workspace', 'Environments', 'OnlineConf'])
     expect(card!.html).toContain('<b>' + name + '</b> · ✅ подтверждён');
+  expect(card?.html).toContain('OnlineConf');
+  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
 });
 
 test('CD #23 refuses success when workspace readiness failed', async () => {
-  const f = cd23Fixture();
+  const f = fullCdFixture();
   f.data.result.checks.workspace.ready = 'failed';
   expect(await projectRelease(status(), f.api, config)).toEqual([]);
 });
 
 test('CD #23 refuses success when the observed workspace digest differs', async () => {
-  const f = cd23Fixture();
+  const f = fullCdFixture();
   f.data.result.observed.workspace.image_ref = f.data.result.observed.workspace.image_ref.replace(/5{64}$/, 'f'.repeat(64));
   expect(await projectRelease(status(), f.api, config)).toEqual([]);
 });
@@ -155,6 +161,7 @@ test('publishing an immutable release produces a separate prepared card', async 
     repository: { full_name: repo }, action: 'published', release: { id: 3 },
   }), api, config);
   expect(card?.html).toContain('Релиз бэка подготовлен');
+  expect(card?.html).toContain('OnlineConf');
   expect(card?.html).toContain('Environments');
   expect(card?.html).not.toContain('Выкатка бэка: успешно');
   expect(card?.html).toContain('Тег для CD (поле release_tag):\n<code>' + releaseTag + '</code>');
@@ -165,6 +172,66 @@ test('publishing an immutable release produces a separate prepared card', async 
     { text: 'Выкатить', url: 'https://github.com/Cringe-Driven-Development-Team/backend/actions/workflows/cd.yml' },
   ]);
   expect(await checkReleaseNotice(card!.release!, api, config)).toBe('send');
+});
+
+for (const invalid of [
+  'package', 'manifest-image', 'archive', 'archive-digest', 'ready', 'observed', 'unknown-service',
+  'missing-desired', 'missing-manifest', 'three-service-deployment',
+] as const) test(`rejects untrusted OnlineConf ${invalid} evidence without a card`, async () => {
+  const f = fullCdFixture();
+  if (invalid === 'package') f.data.deployment.payload.desired.onlineconf.image_ref = f.data.manifest.services.identity.image_ref;
+  if (invalid === 'manifest-image') {
+    f.data.deployment.payload.desired.onlineconf.image_ref = f.data.manifest.services.onlineconf.image_ref.replace(/b{64}$/, 'f'.repeat(64));
+    f.data.result.desired.onlineconf.image_ref = f.data.deployment.payload.desired.onlineconf.image_ref;
+    f.data.result.observed.onlineconf.image_ref = f.data.deployment.payload.desired.onlineconf.image_ref;
+  }
+  if (invalid === 'archive') f.data.manifest.services.onlineconf.archive.name = 'bff-image.tar.gz';
+  if (invalid === 'archive-digest') f.data.manifest.services.onlineconf.archive.sha256 = 'invalid';
+  if (invalid === 'ready') Reflect.set(f.data.result.checks, 'onlineconf', { image: 'passed', ready: 'unknown' });
+  if (invalid === 'observed') f.data.result.observed.onlineconf.image_ref = f.data.result.before.onlineconf.image_ref;
+  if (invalid === 'unknown-service') Object.assign(f.data.deployment.payload.desired, { stranger: f.data.result.desired.onlineconf });
+  if (invalid === 'missing-desired') Reflect.deleteProperty(f.data.deployment.payload.desired, 'onlineconf');
+  if (invalid === 'missing-manifest') Reflect.deleteProperty(f.data.manifest.services, 'onlineconf');
+  if (invalid === 'three-service-deployment') {
+    for (const inventory of [f.data.deployment.payload.before, f.data.deployment.payload.desired,
+      f.data.result.before, f.data.result.desired, f.data.result.observed, f.data.result.checks])
+      Reflect.deleteProperty(inventory, 'onlineconf');
+    for (const selection of [f.data.deployment.payload.selected_services, f.data.result.selected_services])
+      selection.splice(selection.indexOf('onlineconf'), 1);
+  }
+  expect(await projectRelease(status(), f.api, config)).toEqual([]);
+  if (invalid === 'three-service-deployment') {
+    f.state.history = [f.state.current];
+    f.terminal.state = 'failure';
+    const cards = await projectRelease(delivery('workflow_job', {
+      repository: { full_name: repo }, action: 'completed',
+      workflow_job: { id: 200, name: 'deploy', conclusion: 'failure' },
+    }), f.api, config);
+    expect(cards).toEqual([]);
+  }
+});
+
+for (const firstInstall of [false, true]) test(`OnlineConf-only deployment excludes neighbours (first install: ${firstInstall})`, async () => {
+  const f = fullCdFixture();
+  for (const selection of [f.data.deployment.payload.selected_services, f.data.result.selected_services])
+    selection.splice(0, selection.length, 'onlineconf');
+  for (const service of ['identity', 'workspace', 'environments'] as const) {
+    const before = f.data.deployment.payload.before[service];
+    f.data.deployment.payload.desired[service] = before;
+    f.data.result.desired[service] = before;
+    f.data.result.observed[service] = before;
+    Reflect.deleteProperty(f.data.result.checks, service);
+  }
+  if (firstInstall) {
+    Reflect.deleteProperty(f.data.deployment.payload.before, 'onlineconf');
+    Reflect.deleteProperty(f.data.result.before, 'onlineconf');
+  }
+  const [card] = await projectRelease(status(), f.api, config);
+  expect(card?.html).toContain('OnlineConf');
+  expect(card?.html).toContain('Выкатка бэка: успешно');
+  for (const neighbour of ['Identity', 'Workspace', 'Environments']) expect(card?.html).not.toContain(neighbour);
+  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
 });
 
 for (const invalid of ['attempt', 'deployment-id', 'digest', 'package', 'manifest-image', 'status-author', 'zip-path', 'success-check', 'foreign-run', 'archive', 'protocol', 'migration'] as const) {
@@ -190,11 +257,12 @@ for (const invalid of ['attempt', 'deployment-id', 'digest', 'package', 'manifes
 }
 
 test('start card shows requested version and does not read unfinished artifact', async () => {
-  const f = fixture();
+  const f = fullCdFixture();
   f.terminal.state = 'in_progress';
   f.discardArtifact();
   const [card] = await projectRelease(status('in_progress'), f.api, config);
   expect(card?.html).toContain('Выкатка бэка: началась');
+  expect(card?.html).toContain('OnlineConf');
   expect(card?.html).toContain('запрошен');
   expect(card?.html).not.toContain('подтверждён');
   expect(card?.release?.kind).toBe('start');
@@ -217,7 +285,7 @@ test('full rollback verifies source releases of each service in a mixed confirme
   const previous = structuredClone(f.data.manifest);
   previous.source_sha = A;
   previous.ci_url = previous.ci_url.replace('/30', '/40');
-  for (const service of ['environments', 'identity', 'workspace'] as const)
+  for (const service of ['environments', 'identity', 'workspace', 'onlineconf'] as const)
     Object.assign(previous.services[service], f.data.deployment.payload.before[service]);
   previous.services.environments.agent_version = A;
   f.publications.push(previous);
@@ -231,19 +299,26 @@ test('full rollback verifies source releases of each service in a mixed confirme
     environments: version(f.data.manifest, 'environments'),
     identity: version(f.data.manifest, 'identity'),
     workspace: version(previous, 'workspace'),
+    onlineconf: version(f.data.manifest, 'onlineconf'),
   };
   const desired = {
     environments: version(previous, 'environments'),
     identity: version(previous, 'identity'),
     workspace: version(f.data.manifest, 'workspace'),
+    onlineconf: version(previous, 'onlineconf'),
   };
-  f.data.deployment.payload.selected_services.push('environments');
-  f.data.result.selected_services.push('environments');
+  f.data.deployment.payload.selected_services.push('environments', 'onlineconf');
+  f.data.result.selected_services.push('environments', 'onlineconf');
   Object.assign(f.data.deployment.payload, { before, desired });
   Object.assign(f.data.result, { before, desired, observed: desired });
-  Object.assign(f.data.result.checks, { environments: { image: 'passed', ready: 'passed' } });
+  Object.assign(f.data.result.checks, {
+    environments: { image: 'passed', ready: 'passed' }, onlineconf: { image: 'passed', ready: 'passed' },
+  });
   const [card] = await projectRelease(status(), f.api, config);
   expect(card?.html).toContain('Откат бэка: успешно');
+  expect(card?.html).toContain('OnlineConf');
+  expect(await checkReleaseNotice(card!.release!, f.api)).toBe('send');
+  expect(await checkReleaseNotice(card!.release!, f.api, config)).toEqual({ replace: card });
   expect(card?.html).toContain('Environments');
   expect(card?.release?.key).toBe(`result:${repo}:rollback:20:1`);
   expect(f.state.calls.some(path => path.endsWith('/releases/tags/release-' + A))).toBe(true);
@@ -295,6 +370,7 @@ for (const action of ['deploy', 'rollback'] as const) test(`shows only the selec
   expect(card?.html).toContain('Identity change');
   expect(card?.html).not.toContain('Workspace');
   expect(card?.html).not.toContain('Environments');
+  expect(card?.html).not.toContain('OnlineConf');
   expect(compares).toEqual(action === 'deploy' ? [[A, B]] : [[B, A]]);
   expect(card?.keyboard?.flat().some(button => button.text === 'PR #91')).toBe(true);
 });
