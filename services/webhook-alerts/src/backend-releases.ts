@@ -80,6 +80,7 @@ async function backendMicroservicesMessage(op: VerifiedOperation, api: ReleaseAp
     `${escapeHtml(config.siteUrl)} · production`, '',
   ];
   const comparisons: { text: string; url: string }[][] = [];
+  const detailLines: number[] = [];
   const changes = new Map<string, ReturnType<ReleaseApi['changes']>>();
   for (const service of deployment.selected) {
     const before = deployment.before[service], target = deployment.desired[service], observed = result?.observed[service];
@@ -94,6 +95,7 @@ async function backendMicroservicesMessage(op: VerifiedOperation, api: ReleaseAp
       const head = rollback ? before.source_sha : after.source_sha;
       const compare = `${root}/compare/${base}...${head}`;
       const comparison: { text: string; url: string }[] = [{ text: `Изменения ${name}`, url: compare }];
+      const detailIndex = lines.length;
       try {
         const key = `${base}...${head}`;
         if (!changes.has(key)) changes.set(key, api.changes(base, head));
@@ -106,6 +108,7 @@ async function backendMicroservicesMessage(op: VerifiedOperation, api: ReleaseAp
       } catch {
         lines.push('Список изменений недоступен.');
       }
+      if (lines.length > detailIndex) detailLines.push(detailIndex);
       comparisons.push(comparison);
     }
     lines.push('');
@@ -113,8 +116,14 @@ async function backendMicroservicesMessage(op: VerifiedOperation, api: ReleaseAp
   const failed = op.run.steps?.find(s => s.outcome === 'failure' || s.outcome === 'cancelled');
   if (!start && failed) lines.push(`Этап сбоя: ${escapeHtml(truncate(failed.name, 100))}`);
   lines.push(`Запустил: ${mention(op.run.actor, config.userMap)}`);
+  let html = lines.join('\n');
+  // Сначала убираем необязательные детали, сохраняя версии всех сервисов и итоговые строки.
+  while (html !== fitHtml(html) && detailLines.length) {
+    lines.splice(detailLines.pop()!, 1);
+    html = lines.join('\n');
+  }
   return {
-    topic: config.topic, html: fitHtml(lines.join('\n')),
+    topic: config.topic, html: fitHtml(html),
     keyboard: buttons(op.run, config, reportUrl, rollback, comparisons),
     release: { repository: BACKEND_REPO, action, attempt: op.run.attempt, kind: start ? 'start' : 'result',
       key: start ? `start:${BACKEND_REPO}:${op.id}` : backendResultKey(action, op.run), deploymentId: op.id, runId: op.run.id },

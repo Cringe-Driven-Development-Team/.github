@@ -1,8 +1,8 @@
 import { unzipSync } from 'fflate';
 import { GithubApiError } from './github-api';
 
-export const SERVICES = ['identity', 'workspace', 'environments'] as const;
-export const SERVICE_NAMES = { identity: 'Identity', workspace: 'Workspace', environments: 'Environments' };
+export const SERVICES = ['identity', 'workspace', 'environments', 'onlineconf'] as const;
+export const SERVICE_NAMES = { identity: 'Identity', workspace: 'Workspace', environments: 'Environments', onlineconf: 'OnlineConf' };
 export type Service = (typeof SERVICES)[number];
 export type ServiceVersion = {
   image_ref: string;
