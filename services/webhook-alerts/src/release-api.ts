@@ -373,7 +373,7 @@ export function createReleaseApi(
         redirect: 'manual',
         signal,
         headers: {
-          accept: 'application/octet-stream',
+          accept: actionsArtifact ? 'application/vnd.github+json' : 'application/octet-stream',
           authorization: `Bearer ${options.token}`,
           'X-GitHub-Api-Version': '2022-11-28',
         },
