@@ -6,11 +6,11 @@
 </p>
 
 <p align="center">
-  <a href="https://cellestial.ru"><b>cellestial.ru</b></a> ·
-  <a href="https://github.com/orgs/Cringe-Driven-Development-Team/projects/1">Доска задач</a> ·
-  <a href="https://github.com/Cringe-Driven-Development-Team/.github/blob/main/CONTRIBUTING.md">Как работать с задачами</a> ·
-  <a href="https://cringe-driven-development-team.github.io/docs/">Схемы архитектуры</a> ·
-  <a href="https://www.figma.com/design/iWGdAUKc8v8oaIGhM9X20T/Colab">Макеты в Figma</a>
+  <a href="https://cellestial.ru"><img src="https://img.shields.io/badge/cellestial.ru-7A5AF8?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Сервис cellestial.ru"></a>
+  <a href="https://github.com/orgs/Cringe-Driven-Development-Team/projects/1"><img src="https://img.shields.io/badge/Доска_задач-1F6FEB?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Доска задач"></a>
+  <a href="https://github.com/Cringe-Driven-Development-Team/.github/blob/main/CONTRIBUTING.md"><img src="https://img.shields.io/badge/Правила_работы-238636?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Как работать с задачами"></a>
+  <a href="https://docs.cellestial.ru/documentation/architecture/"><img src="https://img.shields.io/badge/Архитектура-5C73E7?style=for-the-badge&amp;logo=vitepress&amp;logoColor=white" alt="Схемы архитектуры"></a>
+  <a href="https://www.figma.com/design/iWGdAUKc8v8oaIGhM9X20T/Colab"><img src="https://img.shields.io/badge/Макеты-F24E1E?style=for-the-badge&amp;logo=figma&amp;logoColor=white" alt="Макеты в Figma"></a>
 </p>
 
 <p align="center">
@@ -21,41 +21,75 @@
 
 ## Репозитории
 
-| Репозиторий | Что внутри |
-|---|---|
-| [frontend](https://github.com/Cringe-Driven-Development-Team/frontend) | фронтенд: код, PR и задачи |
-| [backend](https://github.com/Cringe-Driven-Development-Team/backend) | бэкенд на Go: код, PR и задачи |
-| [frontend-packages](https://github.com/Cringe-Driven-Development-Team/frontend-packages) | учебные библиотеки фронтенда, публикуются в npm |
-| [static](https://github.com/Cringe-Driven-Development-Team/static) | статика, выкладывается в S3 и раздаётся через CDN |
-| [infra](https://github.com/Cringe-Driven-Development-Team/infra) | инфраструктура: Pulumi и Ansible для двух VPS |
-| [figma](https://github.com/Cringe-Driven-Development-Team/figma) | всё, что связано с макетами в Figma |
-| [docs](https://github.com/Cringe-Driven-Development-Team/docs) | архитектурные схемы — [сайт](https://cringe-driven-development-team.github.io/docs/) |
-| [.github](https://github.com/Cringe-Driven-Development-Team/.github) | общие workflow: уведомления в Telegram и доска задач |
-
-## Пакеты frontend-packages
-
-| Пакет | Что внутри | npm |
-|---|---|---|
-| [@cdd-team/react](https://github.com/Cringe-Driven-Development-Team/frontend-packages/tree/main/packages/react) | собственная реализация React | [npm](https://www.npmjs.com/package/@cdd-team/react) |
-| [@cdd-team/zustand](https://github.com/Cringe-Driven-Development-Team/frontend-packages/tree/main/packages/zustand) | управление состоянием | [npm](https://www.npmjs.com/package/@cdd-team/zustand) |
-| [@cdd-team/openapi](https://github.com/Cringe-Driven-Development-Team/frontend-packages/tree/main/packages/openapi) | генерация типов из OpenAPI и типизированный HTTP-клиент | [npm](https://www.npmjs.com/package/@cdd-team/openapi) |
-| [@cdd-team/oxlint-plugin-jsdoc](https://github.com/Cringe-Driven-Development-Team/frontend-packages/tree/main/packages/oxlint-plugin-jsdoc) | правила oxlint для JSDoc | [npm](https://www.npmjs.com/package/@cdd-team/oxlint-plugin-jsdoc) |
+| Репозиторий | Назначение |
+| :--- | :--- |
+| <img src="assets/icons/typescript.svg" width="20" height="20" align="center" alt="">&nbsp; [frontend](https://github.com/Cringe-Driven-Development-Team/frontend) | Редактор блокнотов в браузере и BFF |
+| <img src="assets/icons/go.svg" width="20" height="20" align="center" alt="">&nbsp; [backend](https://github.com/Cringe-Driven-Development-Team/backend) | Сервисы на Go: аккаунты, блокноты и запуск кода |
+| <img src="assets/icons/npm.svg" width="20" height="20" align="center" alt="">&nbsp; [frontend-packages](https://github.com/Cringe-Driven-Development-Team/frontend-packages) | Библиотеки команды для фронтенда и BFF |
+| <img src="assets/icons/image.svg" width="20" height="20" align="center" alt="">&nbsp; [static](https://github.com/Cringe-Driven-Development-Team/static) | Картинки и шрифты для cellestial.ru |
+| <img src="assets/icons/docker.svg" width="20" height="20" align="center" alt="">&nbsp; [infra](https://github.com/Cringe-Driven-Development-Team/infra) | Серверы, сети и хранилища в Selectel |
+| <img src="assets/icons/figma.svg" width="20" height="20" align="center" alt="">&nbsp; [figma](https://github.com/Cringe-Driven-Development-Team/figma) | Задачи по макетам интерфейса |
+| <img src="assets/icons/book.svg" width="20" height="20" align="center" alt="">&nbsp; [docs](https://github.com/Cringe-Driven-Development-Team/docs) | Документация и [схемы архитектуры](https://docs.cellestial.ru/documentation/architecture/) |
+| <img src="assets/icons/githubactions.svg" width="20" height="20" align="center" alt="">&nbsp; [.github](https://github.com/Cringe-Driven-Development-Team/.github) | Доска задач, уведомления в Telegram и синхронизация учебных репозиториев |
 
 ## Команда
 
-Frontend и backend перенесены в команду.
-[Учебная копия frontend](https://github.com/frontend-park-mail-ru/2026_2_Cringe_Driven_Development)
-и [backend](https://github.com/go-park-mail-ru/2026_2_Cringe_Driven_Development)
-сохраняют коммиты main без Actions и новых рабочих PR.
-Порядок переключения — [runbook](https://github.com/Cringe-Driven-Development-Team/.github/blob/main/docs/migrations/team-repositories-runbook.md).
+<table>
+  <thead>
+    <tr>
+      <th>🎨 Frontend + Design</th>
+      <th>⚙️ DevOps</th>
+      <th colspan="2">🗄️ Backend</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/ManInTheCoat"><img src="assets/team/ManInTheCoat.png" width="80" height="80" alt="Аватар: Ерофей Гаранин"></a><br>
+        <a href="https://github.com/ManInTheCoat">Ерофей Гаранин</a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/iRedTea"><img src="assets/team/iRedTea.png" width="80" height="80" alt="Аватар: Денис Истратов"></a><br>
+        <a href="https://github.com/iRedTea">Денис Истратов</a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/GrayMouse9"><img src="assets/team/GrayMouse9.png" width="80" height="80" alt="Аватар: Дарья Шпакова"></a><br>
+        <a href="https://github.com/GrayMouse9">Дарья Шпакова</a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/MrDuckVC"><img src="assets/team/MrDuckVC.png" width="80" height="80" alt="Аватар: Валентин Кунев"></a><br>
+        <a href="https://github.com/MrDuckVC">Валентин Кунев</a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-- [Ерофей Гаранин](https://github.com/ManInTheCoat)
-- [Денис Истратов](https://github.com/iRedTea)
-- [Дарья Шпакова](https://github.com/GrayMouse9)
-- [Валентин Кунев](https://github.com/MrDuckVC)
+### Менторы
 
-## Менторы
+<table>
+  <thead>
+    <tr>
+      <th>💻 Frontend</th>
+      <th>🗄️ Backend</th>
+      <th>🎨 UX</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/YarikMix"><img src="assets/team/YarikMix.png" width="80" height="80" alt="Аватар: Ярослав Михалёв"></a><br>
+        <a href="https://github.com/YarikMix">Ярослав Михалёв</a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/blackHATred"><img src="assets/team/blackHATred.png" width="80" height="80" alt="Аватар: Александр Батовкин"></a><br>
+        <a href="https://github.com/blackHATred">Александр Батовкин</a>
+      </td>
+      <td align="center">
+        <a href="https://t.me/dewon_d"><img src="assets/team/dewon_d.png" width="80" height="80" alt="Аватар: Дарья Ченцова"></a><br>
+        <a href="https://t.me/dewon_d">Дарья Ченцова</a>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-- [Ярослав Михалёв](https://github.com/YarikMix) — _Frontend_
-- [Александр Батовкин](https://github.com/blackHATred) — _Backend_
-- [Дарья Ченцова](https://t.me/dewon_d) — _UX_
+<img src="assets/footer-wave.svg" width="100%" alt="">
