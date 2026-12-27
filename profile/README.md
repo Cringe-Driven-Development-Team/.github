@@ -1,7 +1,7 @@
 <h1 align="center">Cellestial</h1>
 
 <p align="center">
-  Cellestial - аналог Google Colab: пишешь код в браузере и сразу его запускаешь<br />
+  Cellestial - аналог Google Colab: онлайн сервис для исполнения Jupyter блокнотов прямо в браузере<br />
   Проект команды «Cringe Driven Development», второй семестр Технопарка, осень 2026
 </p>
 
