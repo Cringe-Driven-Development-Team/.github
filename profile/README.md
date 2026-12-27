@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://cellestial.ru"><img src="https://img.shields.io/badge/cellestial.ru-7A5AF8?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" alt="Сервис cellestial.ru"></a>
+  <a href="https://cellestial-app.github.io/presentation"><img src="https://img.shields.io/badge/Презентация-B45309?style=for-the-badge&amp;logo=googleslides&amp;logoColor=white" alt="Презентация"></a>
   <a href="https://github.com/orgs/Cringe-Driven-Development-Team/projects/1"><img src="https://img.shields.io/badge/Доска_задач-1F6FEB?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Доска задач"></a>
   <a href="https://github.com/Cringe-Driven-Development-Team/.github/blob/main/CONTRIBUTING.md"><img src="https://img.shields.io/badge/Правила_работы-238636?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Как работать с задачами"></a>
   <a href="https://docs.cellestial.ru/documentation/architecture/"><img src="https://img.shields.io/badge/Архитектура-5C73E7?style=for-the-badge&amp;logo=vitepress&amp;logoColor=white" alt="Схемы архитектуры"></a>
