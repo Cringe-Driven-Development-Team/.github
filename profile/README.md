@@ -1,8 +1,8 @@
-<h1 align="center">Colab</h1>
+<h1 align="center">Cellestial</h1>
 
 <p align="center">
-  Аналог Google Colab: пишешь код в браузере и сразу его запускаешь.<br />
-  Проект команды «Cringe Driven Development», второй семестр Технопарка, осень 2026.
+  Cellestial - аналог Google Colab: пишешь код в браузере и сразу его запускаешь<br />
+  Проект команды «Cringe Driven Development», второй семестр Технопарка, осень 2026
 </p>
 
 <p align="center">
